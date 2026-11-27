@@ -18,8 +18,9 @@
 #   T = 1 / (log(R / R0) / B + 1 / 298.15) - 273.15
 # A leitura é a média de 8 amostras do ADC (0 a 1024), para reduzir o ruído.
 #
-# Leitura em 0 (sensor desconectado) ou no topo da escala lança exceção, e o TATU
-# publica SENSOR_READ_ERROR. O LM358 da placa em 3,3 V limita a faixa útil (ver #25).
+# Leitura fora da faixa do sensor (-40 a 125 °C) lança exceção, e o TATU publica
+# SENSOR_READ_ERROR. Com o sensor desconectado, o A0 fica perto de 0, abaixo do
+# limite de -40 °C. O LM358 da placa em 3,3 V limita a faixa útil (ver #25).
 #
 # Validação em hardware: WiserUFBA/iot-infrastructure#36.
 
@@ -30,8 +31,8 @@ import ujson
 _B = 4275
 _R0 = 100000
 _SAMPLES = 8
-_MIN_COUNT = 5     # abaixo disso: sensor desconectado
-_MAX_COUNT = 1018  # acima disso: saída saturada
+_MIN_COUNT = 18   # cerca de -40 °C, limite inferior do sensor
+_MAX_COUNT = 996  # cerca de 125 °C, limite superior do sensor
 
 _adc = ADC(0)
 
@@ -53,9 +54,9 @@ def temperatureSensor():
         total += _adc.read()
     reading = total / _SAMPLES
     if reading < _MIN_COUNT:
-        raise RuntimeError('A0 em %d: sensor desconectado' % int(reading))
+        raise RuntimeError('A0 em %d, abaixo de -40 °C: sensor desconectado' % int(reading))
     if reading > _MAX_COUNT:
-        raise RuntimeError('A0 em %d: saída do sensor saturada' % int(reading))
+        raise RuntimeError('A0 em %d, acima de 125 °C: fora da faixa do sensor' % int(reading))
     r = _R0 * (1023 / reading - 1)
     t = 1 / (math.log(r / _R0) / _B + 1 / 298.15) - 273.15
     return round(t + _OFFSET, 2)

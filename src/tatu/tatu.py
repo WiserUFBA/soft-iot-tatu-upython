@@ -3,6 +3,7 @@ import ujson, utime
 _client = None
 _data = None
 _tasks = {}
+_defaults_started = False
 
 _MAX_BUF = 30    # amostras por sensor por buffer de FLOW/EVENT janela
 _RETRY_MS = 5000  # atraso antes de nova tentativa após falha de publish
@@ -12,6 +13,24 @@ def init(client, data):
     global _client, _data
     _client = client
     _data = data
+
+
+def start_default_flows():
+    # Inicia os pedidos da lista defaultFlows do config.json, cada um tratado
+    # como se tivesse chegado no REQ; item sem 'sensor' cobre o nó inteiro.
+    # Roda uma vez por boot: nas reconexões as tarefas continuam em _tasks.
+    # Um OSError no meio (publish do valor inicial do EVENT) sobe para o boot.py,
+    # que reconecta e chama de novo; o pedido repetido substitui a tarefa.
+    global _defaults_started
+    if _defaults_started:
+        return
+    for item in _data.get('defaultFlows', []):
+        if isinstance(item, dict) and item.get('method') in ('FLOW', 'EVENT'):
+            print('defaultFlows:', ujson.dumps(item))
+            _do_start(item)
+        else:
+            print('defaultFlows: item ignorado (só FLOW e EVENT):', item)
+    _defaults_started = True
 
 
 def _topic(suffix):

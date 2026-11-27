@@ -56,6 +56,7 @@ def _mqtt_connect():
     client = c
     tatu.init(client, _cfg)
     print('mqtt ok, subscribed', sub)
+    tatu.start_default_flows()
 
 
 def _boot_connect():

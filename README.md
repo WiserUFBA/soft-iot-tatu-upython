@@ -106,11 +106,29 @@ The device connects to WiFi, subscribes to its MQTT request topic, and waits for
 | `topicRes` | Suffix for the response topic. The device publishes sensor data here. |
 | `topicErr` | Suffix for the error topic. The device publishes error messages here. |
 | `sensors` | List of sensor/actuator functions available on this device. Each `name` must match a function in `sensors.py`. |
+| `defaultFlows` | Optional. FLOW or EVENT requests the device starts by itself at boot (see [Default flows](#default-flows)). |
 
 With the default config, the topics are:
 - Subscribe: `dev/esp8266-01/REQ/#`
 - Publish responses: `dev/esp8266-01/RES`
 - Publish errors: `dev/esp8266-01/ERR`
+
+### Default flows
+
+`defaultFlows` lists FLOW or EVENT requests that the device starts by itself after the first successful MQTT connection, without any external request. Each item is exactly a TATU request payload; an item without `sensor` covers the whole device (one task with all sensors, same as `"sensor": "<deviceName>"`).
+
+```json
+"defaultFlows": [
+    {"method": "FLOW", "time": {"collect": 10, "publish": 60}}
+]
+```
+
+- Started once per boot. Reconnections do not restart or duplicate them: tasks stay in memory across reconnections.
+- Messages on `RES` are identical to those of a requested FLOW or EVENT. Invalid items publish the usual errors on `ERR`; items with another method are ignored.
+- A FLOW or EVENT request for the same sensor replaces the default task, and STOP ends it, until the next boot.
+- Keep the ESP8266 task limit in mind: one FLOW of the whole device is usually enough.
+
+A simulated test runs `boot.py` and `tatu.py` on CPython against a minimal local broker: see `tests/test_default_flows.py`. It does not replace the test on a NodeMCU.
 
 ---
 
@@ -149,6 +167,9 @@ def ledActuator(value=None):
 | [`src/tatu/sensors.py`](src/tatu/sensors.py) | Any ESP8266 | DHT22 on GPIO12 (D6) → `temperatureSensor`, `humiditySensor` | Default — float values; cache expires after 30 s without a valid read |
 | [`examples/sensors_dht22.py`](examples/sensors_dht22.py) | Any ESP8266 | DHT22 on GPIO15 → `temperatureSensor`, `humiditySensor` | Float values, higher precision |
 | [`examples/sensors_esp8266_grove.py`](examples/sensors_esp8266_grove.py) | ESP8266 + Grove Shield (WeMos D1 Mini) | DHT22 on D4/GPIO2 → `temperatureSensor`, `humiditySensor`; Light on A0 → `lightSensor` | Ready for Grove Shield |
+| [`examples/sensors_esp8266_ultrassonico.py`](examples/sensors_esp8266_ultrassonico.py) | NodeMCU + Grove Base Shield for NodeMCU | Ultrasonic Ranger on D5/GPIO14 → `ultrasonicSensor` | cm, -1.0 without echo |
+| [`examples/sensors_esp8266_mlx90614.py`](examples/sensors_esp8266_mlx90614.py) | NodeMCU + Grove Base Shield for NodeMCU | MLX90614 on I2C (D1/D2, 0x5A) → `objectTemperatureSensor`, `ambientTemperatureSensor` | °C, PEC checked |
+| [`examples/sensors_esp8266_temperatura.py`](examples/sensors_esp8266_temperatura.py) | NodeMCU + Grove Base Shield for NodeMCU | Temperature Sensor v1.2 on A0 → `temperatureSensor` | °C, `temperatureOffset` from `config.json` |
 
 To use an example, copy it to the device as `sensors.py`:
 
@@ -332,7 +353,7 @@ Practical limit: **4–6 concurrent FLOW/EVENT tasks** before heap pressure caus
 `boot.py` implements automatic reconnection at two points:
 
 - **Boot time:** `_boot_connect()` retries WiFi + MQTT with exponential backoff (2 s → 4 → 8 → … → 30 s cap) until the device is connected. The device never halts on a failed first connection.
-- **Runtime:** if 3 consecutive loop errors are detected, or a keepalive ping fails, the WiFi + MQTT connect sequence is re-run without rebooting the device. Active FLOW and EVENT tasks survive reconnection; their deadlines are advanced to skip missed periods.
+- **Runtime:** if 3 consecutive loop errors are detected, or a keepalive ping fails, the WiFi + MQTT connect sequence is re-run without rebooting the device. Active FLOW and EVENT tasks survive reconnection; their deadlines are advanced to skip missed periods. `defaultFlows` are started only on the first connection after boot.
 
 ### Hidden SSIDs
 

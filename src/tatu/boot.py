@@ -1,6 +1,8 @@
-import ujson, network, utime, esp, gc
+import gc
+gc.collect()
+import tatu  # primeiro, com o heap ainda inteiro: compilar o tatu.py na placa usa muita RAM
+import ujson, network, utime, esp
 from umqtt.simple import MQTTClient
-import tatu
 
 esp.osdebug(None)
 gc.collect()

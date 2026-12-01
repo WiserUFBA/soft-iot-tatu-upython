@@ -348,6 +348,8 @@ After WiFi + MQTT connect, heap available is ~25–30 KB. The polling loop is de
 
 Practical limit: **4–6 concurrent FLOW/EVENT tasks** before heap pressure causes instability.
 
+`tatu.py` is compiled on the device when it is imported, and the compiler needs a large block of free heap. That is why `boot.py` runs `gc.collect()` and imports `tatu` before anything else: imported after `network` and `umqtt.simple`, it raises `MemoryError` on a real ESP8266 (MicroPython 1.29, ~36 KB heap). Keep this order. If `tatu.py` grows further, upload it precompiled as `tatu.mpy` (`mpy-cross`) instead.
+
 ### Reconnection
 
 `boot.py` implements automatic reconnection at two points:

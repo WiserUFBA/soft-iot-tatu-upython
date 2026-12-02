@@ -1,6 +1,6 @@
 import gc
 gc.collect()
-import tatu  # primeiro, com o heap ainda inteiro: compilar o tatu.py na placa usa muita RAM
+import tatu  # primeiro, com o heap ainda inteiro. Vai como tatu.mpy: a placa não tem RAM para compilar o tatu.py
 import ujson, network, utime, esp
 from umqtt.simple import MQTTClient
 
@@ -52,7 +52,9 @@ def _mqtt_connect():
         keepalive=60,
     )
     c.set_callback(_on_msg)
-    c.connect(clean_session=True)
+    # Sem resposta do broker em 10 s, o connect ou o subscribe levantam OSError e
+    # quem chamou tenta de novo. Sem timeout, o nó ficaria esperando para sempre.
+    c.connect(clean_session=True, timeout=10)
     sub = (_cfg['topicPrefix'] + _cfg['deviceName'] + _cfg['topicReq'] + '/#').encode()
     c.subscribe(sub)
     client = c
@@ -96,10 +98,10 @@ while True:
             tatu.tick()
             _dead_count = 0
         except OSError as e:
-            if e.args[0] != -1:
-                # -1 = EAGAIN (sem dados, normal em socket não-bloqueante)
-                print('loop err:', e)
-                _dead_count += 1
+            # Sem dados, o check_msg devolve None. O OSError(-1) do umqtt.simple
+            # quer dizer que o broker fechou a conexão: conta como os outros.
+            print('loop err:', e)
+            _dead_count += 1
             gc.collect()
         except Exception as e:
             print('loop err:', e)

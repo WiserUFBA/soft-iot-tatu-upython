@@ -5,15 +5,17 @@ sensors. It does not replace the test on a NodeMCU.
     curl -o /tmp/umqtt_simple.py https://raw.githubusercontent.com/micropython/micropython-lib/master/micropython/umqtt.simple/umqtt/simple.py
     python3 tests/test_default_flows.py /tmp/umqtt_simple.py
 
-Takes about 70 s (boot.py detects a dropped connection by its 30 s ping).
+Takes about 80 s.
 Exit code 1 on failure.
 """
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -28,18 +30,54 @@ FAILS = []
 
 SENSORS = '''
 def temperatureSensor():
-    return 25.0
+    try:
+        with open("temp_fail.txt") as f:
+            msg = f.read().strip()
+    except OSError:
+        return 25.0
+    raise RuntimeError(msg or "simulated failure")
 
 def flameSensor():
     try:
         with open("flame.txt") as f:
-            return int(f.read().strip())
-    except (OSError, ValueError):
+            v = f.read().strip()
+    except OSError:
+        return 0
+    if v == "erro":
+        raise RuntimeError("chama sem leitura")
+    try:
+        return int(v)
+    except ValueError:
         return 0
 '''
 
 PROFILE = [{"method": "FLOW", "time": {"collect": 1, "publish": 2}},
            {"method": "EVENT", "sensor": "flameSensor", "time": {"collect": 1}}]
+
+
+class SilentServer:
+    """Accepts TCP connections and never answers, like a broker whose CONNACK is lost."""
+
+    def __init__(self):
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(5)
+        self.port = self.sock.getsockname()[1]
+        self.conns = []
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while True:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            self.conns.append(c)
+
+    def close(self):
+        self.sock.close()
+        for c in self.conns:
+            c.close()
 
 
 def check(name, cond, extra=""):
@@ -85,9 +123,17 @@ def stdout(d):
         return f.read()
 
 
+def write_file(d, name, text):
+    with open(os.path.join(d, name), "w") as f:
+        f.write(text)
+
+
 def set_flame(d, v):
-    with open(os.path.join(d, "flame.txt"), "w") as f:
-        f.write(str(v))
+    write_file(d, "flame.txt", str(v))
+
+
+def merged(msg):
+    return {k: v for item in msg["payload"]["sensors"] for k, v in item.items()}
 
 
 def main():
@@ -101,6 +147,9 @@ def main():
 
     def events(msgs):
         return [m for m in msgs if m["header"]["method"] == "EVENT"]
+
+    def errors(since):
+        return [json.loads(p) for t, p in broker.messages(ERR) if t >= since]
 
     print("== device with defaultFlows (whole-device FLOW + EVENT on flameSensor)")
     d = make_node(broker.port, PROFILE)
@@ -128,7 +177,46 @@ def main():
     vals = [x["payload"]["sensors"][0]["flameSensor"][0] for x in events(res(t1))]
     check("EVENT publishes on flame on and off (%s)" % vals, vals == [1, 0])
 
-    print("== broker connection dropped (reconnection; boot.py detects it by the 30 s ping)")
+    print("== sensor read error in FLOW (the task goes on; SENSOR_READ_ERROR on ERR)")
+    t_e = time.monotonic()
+    write_file(d, "temp_fail.txt", "DHT sem resposta")
+    time.sleep(6.5)
+    temp = [e for e in errors(t_e) if "temperatureSensor" in e.get("message", "")]
+    n_fl = len(flows(res(t_e)))
+    check("FLOW read error published as SENSOR_READ_ERROR with the sensor name",
+          bool(temp) and all(e == {"code": "SENSOR_READ_ERROR", "message": "temperatureSensor: DHT sem resposta"}
+                             for e in temp), str(errors(t_e)))
+    check("one error per sensor per FLOW window (%d errors, %d FLOW messages)" % (len(temp), n_fl),
+          1 <= len(temp) <= n_fl + 1)
+    fl = flows(res(t_e + 2.2))
+    check("FLOW goes on without the failed samples and keeps the other sensor",
+          len(fl) >= 2 and all(merged(x)["temperatureSensor"] == [] and merged(x)["flameSensor"] for x in fl),
+          str([merged(x) for x in fl]))
+    os.remove(os.path.join(d, "temp_fail.txt"))
+    t_r = time.monotonic()
+    time.sleep(4.5)
+    fl = flows(res(t_r + 2.2))
+    check("FLOW samples come back after the sensor recovers",
+          bool(fl) and all(merged(x)["temperatureSensor"] and set(merged(x)["temperatureSensor"]) == {25.0}
+                           for x in fl), str([merged(x) for x in fl]))
+    check("no new error after the sensor recovers",
+          [e for e in errors(t_r + 0.5) if "temperatureSensor" in e.get("message", "")] == [])
+
+    print("== sensor read error in EVENT (the task goes on)")
+    t_v = time.monotonic()
+    set_flame(d, "erro")
+    time.sleep(2.5)
+    check("EVENT read error published as SENSOR_READ_ERROR",
+          {"code": "SENSOR_READ_ERROR", "message": "flameSensor: chama sem leitura"} in errors(t_v), str(errors(t_v)))
+    check("no EVENT message while the sensor fails", events(res(t_v)) == [])
+    set_flame(d, 1)
+    time.sleep(2.5)
+    set_flame(d, 0)
+    time.sleep(2.5)
+    vals = [x["payload"]["sensors"][0]["flameSensor"][0] for x in events(res(t_v))]
+    check("EVENT goes on after the error (%s)" % vals, vals == [1, 0])
+
+    print("== broker connection dropped (boot.py sees the closed socket and reconnects)")
     check("connection dropped", broker.drop(DEV) == 1)
     t2 = time.monotonic()
     reconnected = False
@@ -140,7 +228,7 @@ def main():
     t_rec = time.monotonic()
     time.sleep(5)
     out = stdout(d)
-    check("device reconnected (%.0f s)" % (t_rec - t2), reconnected, out[-500:])
+    check("device reconnected in under 5 s (%.1f s)" % (t_rec - t2), reconnected and t_rec - t2 < 5, out[-500:])
     check("defaultFlows started only once per boot", out.count("defaultFlows:") == 2, out[-500:])
     check("no repeated EVENT initial value after reconnection", events(res(t2)) == [])
     n = len(flows(res(t_rec)))
@@ -199,6 +287,19 @@ def main():
           any(e["code"] == "SENSOR_NOT_FOUND" for e in errs), str(errs))
     check("the next valid item still starts", len(events(res(t7))) == 1)
     stop(p)
+    shutil.rmtree(d, ignore_errors=True)
+
+    print("== broker accepts TCP but never answers (connect gives up after 10 s)")
+    silent = SilentServer()
+    d = make_node(silent.port, None)
+    p = start(d)
+    time.sleep(17)  # 10 s of timeout, 2 s of backoff, then the second attempt
+    out = stdout(d)
+    check("connect times out and boot.py logs it", "mqtt boot err" in out, out[-500:])
+    check("boot.py tries again after the timeout (%d connections)" % len(silent.conns),
+          len(silent.conns) >= 2)
+    stop(p)
+    silent.close()
     shutil.rmtree(d, ignore_errors=True)
 
     broker.close()

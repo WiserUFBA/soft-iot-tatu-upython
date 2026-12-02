@@ -7,6 +7,7 @@ _defaults_started = False
 
 _MAX_BUF = 30    # amostras por sensor por buffer de FLOW/EVENT janela
 _RETRY_MS = 5000  # atraso antes de nova tentativa após falha de publish
+_NO_VALUE = object()  # leitura com erro: a amostra é descartada
 
 
 def init(client, data):
@@ -64,6 +65,21 @@ def _pub_err(code, message=''):
         pass
 
 
+def _sample(task, name):
+    # Leitura de FLOW e EVENT. Um erro não encerra a tarefa (rodam até o STOP):
+    # a amostra é descartada e SENSOR_READ_ERROR, com o nome do sensor, vai para
+    # o ERR uma vez por sensor, até a tarefa tirar o nome de task['failed']
+    # (FLOW: a cada envio; EVENT: na próxima leitura boa). Um OSError do publish
+    # do erro sobe para o boot.py, como os outros.
+    try:
+        return _read(name)
+    except Exception as e:
+        if name not in task['failed']:
+            _pub_err('SENSOR_READ_ERROR', name + ': ' + str(e))
+            task['failed'].append(name)
+    return _NO_VALUE
+
+
 def _advance_deadline(deadline, period, now):
     diff = utime.ticks_diff(now, deadline)
     if diff < 0:
@@ -85,6 +101,7 @@ def _new_metrics(now):
         'dropped': 0,
         'errors': 0,
         'total_errors': 0,
+        'failed': [],  # sensores com erro de leitura já avisado no ERR
     }
 
 
@@ -182,13 +199,11 @@ def _do_start(msg):
         if publish_ms > 0 and publish_ms < collect_ms:
             _pub_err('INVALID_PARAMS', 'publish must be >= collect')
             return
+        task = _new_metrics(now)
         last = {}
         for s in sl:
-            try:
-                last[s['name']] = _read(s['name'])
-            except Exception:
-                last[s['name']] = None
-        task = _new_metrics(now)
+            val = _sample(task, s['name'])
+            last[s['name']] = None if val is _NO_VALUE else val
         task.update({
             'method': 'EVENT', 'sensor': sensor_name, 'sl': sl,
             'collect_ms': collect_ms,
@@ -231,16 +246,15 @@ def _do_start(msg):
 def _tick_flow(task, now, device, topic):
     if utime.ticks_diff(now, task['next_collect']) >= 0:
         for s in task['sl']:
-            try:
-                val = _read(s['name'])
-                buf = task['buf'][s['name']]
-                if len(buf) < _MAX_BUF:
-                    buf.append(val)
-                    task['samples'] += 1
-                else:
-                    task['dropped'] += 1
-            except Exception:
-                pass
+            val = _sample(task, s['name'])
+            if val is _NO_VALUE:
+                continue
+            buf = task['buf'][s['name']]
+            if len(buf) < _MAX_BUF:
+                buf.append(val)
+                task['samples'] += 1
+            else:
+                task['dropped'] += 1
         task['last_collect'] = now
         task['next_collect'] = _advance_deadline(task['next_collect'], task['collect_ms'], now)
 
@@ -262,6 +276,7 @@ def _tick_flow(task, now, device, topic):
         task['next_publish'] = _advance_deadline(task['next_publish'], task['publish_ms'], now)
         for name in task['buf']:
             task['buf'][name] = []
+        task['failed'] = []
 
 
 def _tick_event(task, now, device, topic):
@@ -269,13 +284,16 @@ def _tick_event(task, now, device, topic):
         new_vals = {}
         changed = False
         for s in task['sl']:
-            try:
-                val = _read(s['name'])
-                new_vals[s['name']] = val
-                if val != task['last'].get(s['name']):
-                    changed = True
-            except Exception:
-                new_vals[s['name']] = task['last'].get(s['name'])
+            name = s['name']
+            val = _sample(task, name)
+            if val is _NO_VALUE:
+                new_vals[name] = task['last'].get(name)
+                continue
+            if name in task['failed']:
+                task['failed'].remove(name)
+            new_vals[name] = val
+            if val != task['last'].get(name):
+                changed = True
 
         if changed:
             task['last'] = new_vals

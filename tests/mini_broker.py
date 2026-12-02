@@ -1,7 +1,7 @@
 """Minimal MQTT broker for tests (QoS 0, MQTT 3.1 and 3.1.1, no persistence).
 
-Records every PUBLISH in `log` as (time, topic, payload) and can drop the
-connection of a client id (`drop`) to simulate a network failure.
+Records every PUBLISH in `log` as (time, topic, payload) and can end the
+connection of a client id from the broker side (`drop`).
 Pass port 0 to pick a free port; the chosen one is in `port`.
 """
 import socket
@@ -141,15 +141,19 @@ class MiniBroker:
                 pass
 
     def drop(self, client_id):
-        """Close the connection of a client id, like a network failure."""
+        """End the connection of a client id from the broker side, like a broker
+        that closes it: the client reads end of stream (FIN). The socket keeps
+        being read until the client leaves, so no RST reaches the client and the
+        result does not depend on the operating system."""
         with self._lock:
             socks = [s for s, c in self._clients.items() if c["id"] == client_id]
+            for s in socks:
+                self._clients[s]["subs"] = []
         for s in socks:
             try:
-                s.shutdown(socket.SHUT_RDWR)
+                s.shutdown(socket.SHUT_WR)
             except OSError:
                 pass
-            s.close()
         return len(socks)
 
     def client_ids(self):

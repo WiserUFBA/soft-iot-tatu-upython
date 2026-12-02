@@ -22,6 +22,7 @@ This implementation uses a **polling/tasks loop** — no threads, no uasyncio. `
 ### Software
 - [MicroPython](https://micropython.org/download/ESP8266_GENERIC/) ≥ 1.24.1 for ESP8266
 - `umqtt.simple` — ships with MicroPython, no extra install needed
+- [`mpy-cross`](https://pypi.org/project/mpy-cross/) of the same version as the firmware, to precompile `tatu.py` (`pip install mpy-cross==1.29.0.post2` for MicroPython 1.29)
 - An MQTT broker reachable from the device (e.g. Mosquitto)
 - One of these tools to upload files to the device:
   - [`mpremote`](https://docs.micropython.org/en/latest/reference/mpremote.html) (recommended)
@@ -54,13 +55,16 @@ Copy the appropriate example from `examples/` to `sensors.py` (see [Sensor examp
 ### 4. Upload the files
 
 ```bash
+python -m mpy_cross src/tatu/tatu.py   # writes src/tatu/tatu.mpy
 mpremote connect /dev/ttyUSB0 cp examples/sensors_esp8266_grove.py :sensors.py
 mpremote connect /dev/ttyUSB0 cp src/tatu/config.json :config.json
-mpremote connect /dev/ttyUSB0 cp src/tatu/tatu.py :tatu.py
+mpremote connect /dev/ttyUSB0 cp src/tatu/tatu.mpy :tatu.mpy
 mpremote connect /dev/ttyUSB0 cp src/tatu/boot.py :boot.py
 ```
 
 On Windows, replace `/dev/ttyUSB0` with the COM port (e.g. `COM3`).
+
+`tatu.py` goes precompiled as `tatu.mpy`: the ESP8266 does not have enough RAM to compile it on import (see [ESP8266 RAM budget](#esp8266-ram-budget)). Generate `tatu.mpy` again after every change to `tatu.py`. On a device that still has `tatu.py` from an earlier upload, remove it (`mpremote connect /dev/ttyUSB0 rm :tatu.py`): MicroPython imports `tatu.py` before `tatu.mpy`.
 
 ### 5. Reset the device
 
@@ -242,7 +246,7 @@ Response (published every `publish` seconds):
 }
 ```
 
-Runs continuously until a STOP command is received.
+Runs continuously until a STOP command is received. A read error does not end the task: the sample is left out of the batch (an empty list if every read of that sensor failed) and `SENSOR_READ_ERROR`, with the message `<sensor>: <error>`, is published on `/ERR` once per sensor per batch.
 
 ---
 
@@ -288,7 +292,7 @@ Response every 30 s (only if changes occurred):
 }
 ```
 
-Runs continuously until a STOP command is received.
+Runs continuously until a STOP command is received. On a read error the sensor keeps its last value and `SENSOR_READ_ERROR` (`<sensor>: <error>`) is published on `/ERR` once, until the next good read.
 
 ---
 
@@ -348,14 +352,15 @@ After WiFi + MQTT connect, heap available is ~25–30 KB. The polling loop is de
 
 Practical limit: **4–6 concurrent FLOW/EVENT tasks** before heap pressure causes instability.
 
-`tatu.py` is compiled on the device when it is imported, and the compiler needs a large block of free heap. That is why `boot.py` runs `gc.collect()` and imports `tatu` before anything else: imported after `network` and `umqtt.simple`, it raises `MemoryError` on a real ESP8266 (MicroPython 1.29, ~36 KB heap). Keep this order. If `tatu.py` grows further, upload it precompiled as `tatu.mpy` (`mpy-cross`) instead.
+`tatu.py` is too large to be compiled on the device: imported as source, it raises `MemoryError` on a real ESP8266 (MicroPython 1.29, ~36 KB heap). It is uploaded precompiled as `tatu.mpy`, generated on the PC by `mpy-cross`. The `mpy-cross` version must match the firmware; otherwise the import fails with `ValueError: incompatible .mpy file`. `boot.py` and `sensors.py` stay as source: they are small and compile on the device. `boot.py` still runs `gc.collect()` and imports `tatu` before anything else, while the heap is still unfragmented. Keep this order.
 
 ### Reconnection
 
 `boot.py` implements automatic reconnection at two points:
 
 - **Boot time:** `_boot_connect()` retries WiFi + MQTT with exponential backoff (2 s → 4 → 8 → … → 30 s cap) until the device is connected. The device never halts on a failed first connection.
-- **Runtime:** if 3 consecutive loop errors are detected, or a keepalive ping fails, the WiFi + MQTT connect sequence is re-run without rebooting the device. Active FLOW and EVENT tasks survive reconnection; their deadlines are advanced to skip missed periods. `defaultFlows` are started only on the first connection after boot.
+- **Connection timeout:** each MQTT connection attempt, at boot or at runtime, gives up after 10 s without an answer from the broker (`connect(timeout=10)`, which also covers the subscription), so a lost CONNACK does not freeze the device: the attempt fails and is retried. After that, `umqtt.simple` puts the socket back in blocking mode with no timeout; the loop does not depend on it, because `check_msg()` never blocks.
+- **Runtime:** if 3 consecutive loop errors are detected, or a keepalive ping fails, the WiFi + MQTT connect sequence is re-run without rebooting the device. A connection closed by the broker counts as one of these errors: `check_msg()` raises `OSError(-1)` at end of stream (with no data it returns `None`), so it is noticed in under a second. Active FLOW and EVENT tasks survive reconnection; their deadlines are advanced to skip missed periods. `defaultFlows` are started only on the first connection after boot.
 
 ### Hidden SSIDs
 
@@ -366,7 +371,7 @@ Practical limit: **4–6 concurrent FLOW/EVENT tasks** before heap pressure caus
 ```bash
 ampy --port /dev/ttyUSB0 put examples/sensors_esp8266_grove.py /sensors.py
 ampy --port /dev/ttyUSB0 put src/tatu/config.json /config.json
-ampy --port /dev/ttyUSB0 put src/tatu/tatu.py /tatu.py
+ampy --port /dev/ttyUSB0 put src/tatu/tatu.mpy /tatu.mpy
 ampy --port /dev/ttyUSB0 put src/tatu/boot.py /boot.py
 ```
 

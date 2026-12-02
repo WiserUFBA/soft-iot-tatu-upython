@@ -70,8 +70,9 @@ class _USock:
         self._blocking = True
 
     def settimeout(self, t):
+        # None: blocking; 0: non-blocking; > 0: blocking for up to t s, then OSError
         self._s.settimeout(t)
-        self._blocking = t is None
+        self._blocking = t != 0
 
     def setblocking(self, b):
         self._s.setblocking(b)

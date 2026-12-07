@@ -52,6 +52,7 @@ def _mqtt_connect():
         keepalive=60,
     )
     c.set_callback(_on_msg)
+    tatu.set_will(c, _cfg)
     # Sem resposta do broker em 10 s, o connect ou o subscribe levantam OSError e
     # quem chamou tenta de novo. Sem timeout, o nó ficaria esperando para sempre.
     c.connect(clean_session=True, timeout=10)
@@ -59,6 +60,7 @@ def _mqtt_connect():
     c.subscribe(sub)
     client = c
     tatu.init(client, _cfg)
+    tatu.connected()
     print('mqtt ok, subscribed', sub)
     tatu.start_default_flows()
 
@@ -66,6 +68,7 @@ def _mqtt_connect():
 def _boot_connect():
     delay = 2
     while True:
+        tatu.alive(False)
         if not _connect_wifi():
             print('wifi falhou, retry em', delay, 's')
             utime.sleep(delay)
@@ -81,6 +84,7 @@ def _boot_connect():
 
 
 print('heap livre:', gc.mem_free())
+tatu.start_watchdog()
 _boot_connect()
 
 _dead_count = 0
@@ -89,6 +93,7 @@ _PING_MS = 30000
 
 while True:
     now = utime.ticks_ms()
+    tatu.alive(client is not None and _dead_count == 0)
 
     if client is None:
         _dead_count += 1
@@ -96,6 +101,7 @@ while True:
         try:
             client.check_msg()
             tatu.tick()
+            tatu.health_tick()
             _dead_count = 0
         except OSError as e:
             # Sem dados, o check_msg devolve None. O OSError(-1) do umqtt.simple

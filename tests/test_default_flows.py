@@ -5,7 +5,7 @@ sensors. It does not replace the test on a NodeMCU.
     curl -o /tmp/umqtt_simple.py https://raw.githubusercontent.com/micropython/micropython-lib/master/micropython/umqtt.simple/umqtt/simple.py
     python3 tests/test_default_flows.py /tmp/umqtt_simple.py
 
-Takes about 80 s.
+Takes about 110 s.
 Exit code 1 on failure.
 """
 import json
@@ -26,6 +26,8 @@ from mini_broker import MiniBroker  # noqa: E402
 UMQTT = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else ""
 DEV = "esp-test"
 RES, REQ, ERR = "dev/%s/RES" % DEV, "dev/%s/REQ" % DEV, "dev/%s/ERR" % DEV
+HB, HEALTH = "dev/%s/HEARTBEAT" % DEV, "dev/%s/HEALTH" % DEV
+OFFLINE = {"device": DEV, "status": "error", "reason": "offline"}
 FAILS = []
 
 SENSORS = '''
@@ -107,10 +109,24 @@ def make_node(port, default_flows):
     return d
 
 
-def start(d):
-    out = open(os.path.join(d, "stdout.txt"), "w")
+def start(d, times=None):
+    # times: "health,parado,sem_broker,periodo" in ms, shorter than on the device
+    env = dict(os.environ)
+    if times:
+        env["TATU_TIMES"] = times
+    out = open(os.path.join(d, "stdout.txt"), "a")
     return subprocess.Popen([sys.executable, "-u", os.path.join(HERE, "esp_runner.py"), UMQTT],
-                            cwd=d, stdout=out, stderr=subprocess.STDOUT)
+                            cwd=d, stdout=out, stderr=subprocess.STDOUT, env=env)
+
+
+def wait_exit(p, timeout):
+    t = time.monotonic()
+    try:
+        rc = p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        stop(p)
+        rc = None
+    return rc, time.monotonic() - t
 
 
 def stop(p):
@@ -287,6 +303,86 @@ def main():
           any(e["code"] == "SENSOR_NOT_FOUND" for e in errs), str(errs))
     check("the next valid item still starts", len(events(res(t7))) == 1)
     stop(p)
+    shutil.rmtree(d, ignore_errors=True)
+
+    def health(since):
+        return [json.loads(x) for t, x in broker.messages(HEALTH) if t >= since]
+
+    def retained(topic):
+        x = broker.retained.get(topic)
+        return json.loads(x) if x else None
+
+    print("== presence and health (HEARTBEAT with Last Will, HEALTH)")
+    d = make_node(broker.port, None)
+    t8 = time.monotonic()
+    p = start(d, "1500,600000,600000,500")
+    time.sleep(4)
+    check("HEARTBEAT ok retained after connecting", retained(HB) == {"device": DEV, "status": "ok"}, str(retained(HB)))
+    hs = health(t8)
+    check("HEALTH right after connecting and every 1.5 s in the test (%d in 4 s)" % len(hs), len(hs) >= 2)
+    check("HEALTH fields", bool(hs) and sorted(hs[0]) == sorted(
+        ["device", "sinal", "heap_livre", "ligado_h", "conexoes", "reset", "watchdog"]), str(hs[:1]))
+    check("HEALTH after power-on: reset 0, no watchdog, 1 connection",
+          bool(hs) and (hs[0]["reset"], hs[0]["watchdog"], hs[0]["conexoes"], hs[0]["sinal"], hs[0]["heap_livre"])
+          == (0, None, 1, -55, 30000), str(hs[:1]))
+    check("HEALTH retained", retained(HEALTH) is not None)
+    broker.drop(DEV)
+    t_d = time.monotonic()
+    for _ in range(50):
+        time.sleep(0.2)
+        if stdout(d).count("mqtt ok, subscribed") >= 2:
+            break
+    time.sleep(1)
+    hs = health(t_d)
+    check("after reconnecting: HEALTH again with 2 connections", bool(hs) and hs[0]["conexoes"] == 2, str(hs[:1]))
+    check("after reconnecting: HEARTBEAT ok", retained(HB) == {"device": DEV, "status": "ok"}, str(retained(HB)))
+    stop(p)  # like a power cut: the connection ends without DISCONNECT
+    time.sleep(0.5)
+    check("process killed: broker publishes the Last Will offline, retained", retained(HB) == OFFLINE, str(retained(HB)))
+    p = start(d, "1500,600000,600000,500")
+    time.sleep(2)
+    check("back on: HEARTBEAT ok again", retained(HB) == {"device": DEV, "status": "ok"}, str(retained(HB)))
+    stop(p)
+    shutil.rmtree(d, ignore_errors=True)
+
+    print("== watchdog: loop stuck waiting for the rest of a packet")
+    d = make_node(broker.port, None)
+    p = start(d, "600000,3000,600000,500")
+    time.sleep(3)
+    check("half a packet sent to the device", broker.send_partial(DEV) == 1)
+    rc, dt = wait_exit(p, 10)
+    check("watchdog restarts the stuck device (exit %s after %.1f s)" % (rc, dt), rc == 3 and 2.5 <= dt <= 6, stdout(d)[-300:])
+    time.sleep(0.5)
+    check("after the restart: Last Will offline", retained(HB) == OFFLINE, str(retained(HB)))
+    t9 = time.monotonic()
+    p = start(d, "600000,3000,600000,500")  # the boot after machine.reset()
+    time.sleep(2.5)
+    hs = health(t9)
+    check("next boot: HEALTH with reset 4 and watchdog 'parado'",
+          bool(hs) and (hs[0]["reset"], hs[0]["watchdog"]) == (4, "parado"), str(hs[:1]))
+    stop(p)
+    t10 = time.monotonic()
+    p = start(d, "600000,3000,600000,500")
+    time.sleep(2.5)
+    hs = health(t10)
+    check("the boot after that: no watchdog mark, reset 0",
+          bool(hs) and (hs[0]["reset"], hs[0]["watchdog"]) == (0, None), str(hs[:1]))
+    stop(p)
+    shutil.rmtree(d, ignore_errors=True)
+
+    print("== watchdog: no broker for too long")
+    closed = socket.socket()
+    closed.bind(("127.0.0.1", 0))
+    port = closed.getsockname()[1]
+    closed.close()  # nobody listens: connection refused
+    d = make_node(port, None)
+    p = start(d, "600000,600000,4000,500")
+    rc, dt = wait_exit(p, 15)
+    with open(os.path.join(d, "rtc_memory.bin"), "rb") as f:
+        mark = f.read()
+    check("watchdog restarts a device that cannot reach the broker (exit %s after %.1f s)" % (rc, dt),
+          rc == 3 and 4 <= dt <= 10, stdout(d)[-300:])
+    check("RTC memory holds 'sem_broker' for the next boot", mark == b"sem_broker", str(mark))
     shutil.rmtree(d, ignore_errors=True)
 
     print("== broker accepts TCP but never answers (connect gives up after 10 s)")

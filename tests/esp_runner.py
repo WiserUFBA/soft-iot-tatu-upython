@@ -10,6 +10,7 @@ import os
 import runpy
 import socket as _socket
 import sys
+import threading
 import time as _time
 import types
 
@@ -51,11 +52,73 @@ class _WLAN:
     def ifconfig(self):
         return ("127.0.0.1", "255.0.0.0", "127.0.0.1", "127.0.0.1")
 
+    def status(self, param=None):
+        return -55 if param == "rssi" else 5
+
 
 network = types.ModuleType("network")
 network.STA_IF = 0
 network.WLAN = _WLAN
 sys.modules["network"] = network
+
+# machine: the RTC memory and the reset cause live in files in the device folder,
+# so they survive the process restart that stands for a reboot. machine.reset()
+# ends the process with exit code 3 and leaves reset cause 4 (SOFT_RESTART) for
+# the next start; without that file the cause is 0 (power on).
+machine = types.ModuleType("machine")
+_CAUSE_FILE, _RTC_FILE = "reset_cause.txt", "rtc_memory.bin"
+try:
+    with open(_CAUSE_FILE) as f:
+        _cause = int(f.read())
+    os.remove(_CAUSE_FILE)
+except OSError:
+    _cause = 0
+machine.reset_cause = lambda: _cause
+
+
+class _RTC:
+    def memory(self, data=None):
+        if data is None:
+            try:
+                with open(_RTC_FILE, "rb") as f:
+                    return f.read()
+            except OSError:
+                return b""
+        with open(_RTC_FILE, "wb") as f:
+            f.write(data)
+
+
+def _reset():
+    with open(_CAUSE_FILE, "w") as f:
+        f.write("4")
+    sys.stdout.flush()
+    os._exit(3)
+
+
+class _Timer:
+    PERIODIC = 1
+
+    def __init__(self, tid):
+        self._on = False
+
+    def init(self, period, mode, callback):
+        self._on = True
+
+        def run():
+            while self._on:
+                _time.sleep(period / 1000)
+                if self._on:
+                    callback(self)
+        threading.Thread(target=run, daemon=True).start()
+
+    def deinit(self):
+        self._on = False
+
+
+machine.RTC = _RTC
+machine.reset = _reset
+machine.Timer = _Timer
+sys.modules["machine"] = machine
 
 esp = types.ModuleType("esp")
 esp.osdebug = lambda x: None
@@ -119,5 +182,11 @@ exec(compile(src.replace("import socket\n", "", 1), UMQTT_SRC, "exec"), simple._
 umqtt.simple = simple
 sys.modules["umqtt"] = umqtt
 sys.modules["umqtt.simple"] = simple
+
+# Shorter health and watchdog times for the test: TATU_TIMES="health,parado,sem_broker,periodo" in ms
+if os.environ.get("TATU_TIMES"):
+    import tatu
+    tatu._HEALTH_MS, tatu._PARADO_MS, tatu._SEM_BROKER_MS, tatu._WD_PERIODO_MS = (
+        int(x) for x in os.environ["TATU_TIMES"].split(","))
 
 runpy.run_path("boot.py", run_name="__main__")

@@ -1,4 +1,4 @@
-import ujson, utime
+import gc, machine, network, ujson, utime
 
 _client = None
 _data = None
@@ -363,3 +363,108 @@ def tick():
             raise
         except Exception:
             pass
+
+
+# Presença, saúde e watchdog (WiserUFBA/iot-infrastructure#49). Tópicos retidos:
+# - HEARTBEAT: 'ok' depois de cada conexão; o Last Will 'offline' o broker publica
+#   quando a conexão cai sem DISCONNECT (nó travado, sem energia ou sem rede).
+# - HEALTH: logo depois de cada conexão e a cada 5 min (sinal, heap, horas ligado,
+#   conexões desde o boot e causa do último reset).
+# O watchdog reinicia o nó com o laço do boot.py parado há 5 min (por exemplo, o
+# umqtt.simple esperando para sempre o resto de um pacote) ou sem broker há 30 min.
+# O motivo fica na memória do RTC, que sobrevive ao machine.reset(), e sai no
+# HEALTH do boot seguinte.
+_HEALTH_MS = 300000
+_PARADO_MS = 300000
+_SEM_BROKER_MS = 1800000
+_WD_PERIODO_MS = 30000
+
+_rtc = machine.RTC()
+_RESET = machine.reset_cause()
+_WD = _rtc.memory().decode() or None
+_rtc.memory(b'')
+_conexoes = 0
+_health_ms = None
+_up_s = 0
+_up_ms = utime.ticks_ms()
+_vivo_ms = _up_ms
+_sem_broker_ms = None
+_wd_timer = None
+
+
+def set_will(c, data):
+    # Antes do connect.
+    c.set_last_will(
+        (data['topicPrefix'] + data['deviceName'] + data.get('topicHeartbeat', '/HEARTBEAT')).encode(),
+        ujson.dumps({'device': data['deviceName'], 'status': 'error', 'reason': 'offline'}).encode(),
+        True, 1)
+
+
+def connected():
+    # Depois de cada conexão. QoS 0: no umqtt.simple, o QoS 1 espera o PUBACK dentro do publish.
+    global _conexoes, _health_ms
+    _conexoes += 1
+    _health_ms = None
+    _client.publish(_topic(_data.get('topicHeartbeat', '/HEARTBEAT')),
+                    ujson.dumps({'device': _data['deviceName'], 'status': 'ok'}), True)
+
+
+def _ligado_h():
+    global _up_s, _up_ms
+    d = utime.ticks_diff(utime.ticks_ms(), _up_ms)
+    if d >= 1000:
+        _up_s += d // 1000
+        _up_ms = utime.ticks_add(_up_ms, d // 1000 * 1000)
+    return round(_up_s / 3600, 1)
+
+
+def health_tick():
+    global _health_ms
+    now = utime.ticks_ms()
+    if _health_ms is not None and utime.ticks_diff(now, _health_ms) < _HEALTH_MS:
+        return
+    _health_ms = now
+    gc.collect()
+    _client.publish(_topic(_data.get('topicHealth', '/HEALTH')), ujson.dumps({
+        'device': _data['deviceName'],
+        'sinal': network.WLAN(network.STA_IF).status('rssi'),
+        'heap_livre': gc.mem_free(),
+        'ligado_h': _ligado_h(),
+        'conexoes': _conexoes,
+        'reset': _RESET,
+        'watchdog': _WD,
+    }), True)
+
+
+def alive(conectado):
+    # A cada volta do laço do boot.py.
+    global _vivo_ms, _sem_broker_ms
+    _vivo_ms = utime.ticks_ms()
+    if conectado:
+        _sem_broker_ms = None
+    elif _sem_broker_ms is None:
+        _sem_broker_ms = _vivo_ms
+
+
+def _wd(t):
+    now = utime.ticks_ms()
+    if utime.ticks_diff(now, _vivo_ms) > _PARADO_MS:
+        motivo = b'parado'
+    elif _sem_broker_ms is not None and utime.ticks_diff(now, _sem_broker_ms) > _SEM_BROKER_MS:
+        motivo = b'sem_broker'
+    else:
+        return
+    _rtc.memory(motivo)
+    machine.reset()
+
+
+def start_watchdog():
+    global _wd_timer
+    _wd_timer = machine.Timer(-1)
+    _wd_timer.init(period=_WD_PERIODO_MS, mode=machine.Timer.PERIODIC, callback=_wd)
+
+
+def parar_watchdog():
+    # No REPL, depois do Ctrl-C, para a placa não reiniciar sozinha em 5 min.
+    if _wd_timer is not None:
+        _wd_timer.deinit()

@@ -109,6 +109,8 @@ The device connects to WiFi, subscribes to its MQTT request topic, and waits for
 | `topicReq` | Suffix for the request topic. The device subscribes to `{topicPrefix}{deviceName}{topicReq}/#`. |
 | `topicRes` | Suffix for the response topic. The device publishes sensor data here. |
 | `topicErr` | Suffix for the error topic. The device publishes error messages here. |
+| `topicHeartbeat` | Optional. Suffix for the presence topic (default `/HEARTBEAT`, see [Presence and health](#presence-and-health)). |
+| `topicHealth` | Optional. Suffix for the health topic (default `/HEALTH`). |
 | `sensors` | List of sensor/actuator functions available on this device. Each `name` must match a function in `sensors.py`. |
 | `defaultFlows` | Optional. FLOW or EVENT requests the device starts by itself at boot (see [Default flows](#default-flows)). |
 
@@ -116,6 +118,8 @@ With the default config, the topics are:
 - Subscribe: `dev/esp8266-01/REQ/#`
 - Publish responses: `dev/esp8266-01/RES`
 - Publish errors: `dev/esp8266-01/ERR`
+- Publish presence, retained: `dev/esp8266-01/HEARTBEAT`
+- Publish health, retained: `dev/esp8266-01/HEALTH`
 
 ### Default flows
 
@@ -342,6 +346,41 @@ Published to `/ERR` when a request cannot be fulfilled:
 | `STOP_NOT_FOUND` | STOP target task is not running |
 | `SENSOR_READ_ERROR` | Exception while reading or writing the sensor |
 
+### Presence and health
+
+Same contract as the Raspberry Pi TATU (`soft-iot-tatu-python`) and the AI Box ([WiserUFBA/iot-infrastructure#49](https://github.com/WiserUFBA/iot-infrastructure/issues/49)).
+
+After each connection to the broker the device publishes on `{topicPrefix}{deviceName}/HEARTBEAT`, retained:
+
+```json
+{"device": "esp8266-01", "status": "ok"}
+```
+
+Before connecting it leaves a Last Will on the same topic, retained and with QoS 1, that the broker publishes when the connection ends without DISCONNECT (device hung, no power or no network). With the 60 s keepalive it comes at most 90 s after the failure:
+
+```json
+{"device": "esp8266-01", "status": "error", "reason": "offline"}
+```
+
+The `ok` goes with QoS 0: in `umqtt.simple`, a QoS 1 publish waits for the PUBACK inside `publish()`. The Last Will can be QoS 1 because the broker delivers it.
+
+Right after each connection and then every 5 minutes, the device publishes on `{topicPrefix}{deviceName}/HEALTH`, retained:
+
+```json
+{"device": "esp8266-01", "sinal": -61, "heap_livre": 22736, "ligado_h": 38.8, "conexoes": 3, "reset": 6, "watchdog": null}
+```
+
+| Field | Meaning |
+|---|---|
+| `sinal` | WiFi RSSI in dBm |
+| `heap_livre` | `gc.mem_free()` after a `gc.collect()`, in bytes |
+| `ligado_h` | Hours since boot |
+| `conexoes` | Broker connections since boot (1 = no reconnection) |
+| `reset` | `machine.reset_cause()` of the last boot: 1 hardware watchdog, 2 fatal exception, 3 software watchdog, 4 `machine.reset()`, 5 deep sleep wake-up, 6 reset pin. On NodeMCU boards, plugging in the power also gives 6 (0 does not show up) |
+| `watchdog` | Why the TATU watchdog reset the device (`parado` or `sem_broker`, see [Watchdog](#watchdog)), or `null` |
+
+To clear the retained messages of a device taken out of service: `mosquitto_pub -r -n -t dev/<deviceName>/HEARTBEAT` and the same for `HEALTH`.
+
 ---
 
 ## Platform notes
@@ -352,6 +391,8 @@ After WiFi + MQTT connect, heap available is ~25–30 KB. The polling loop is de
 
 Practical limit: **4–6 concurrent FLOW/EVENT tasks** before heap pressure causes instability.
 
+Presence, health and the watchdog add 1412 B to `tatu.mpy` (6008 B) and 6 lines to `boot.py`. Measured on two NodeMCU boards (MicroPython 1.29, one FLOW each) over 39 h of operation: `heap_livre` 23232 B right after connecting and 22688 to 22736 B from then on, with no downward trend.
+
 `tatu.py` is too large to be compiled on the device: imported as source, it raises `MemoryError` on a real ESP8266 (MicroPython 1.29, ~36 KB heap). It is uploaded precompiled as `tatu.mpy`, generated on the PC by `mpy-cross`. The `mpy-cross` version must match the firmware; otherwise the import fails with `ValueError: incompatible .mpy file`. `boot.py` and `sensors.py` stay as source: they are small and compile on the device. `boot.py` still runs `gc.collect()` and imports `tatu` before anything else, while the heap is still unfragmented. Keep this order.
 
 ### Reconnection
@@ -361,6 +402,16 @@ Practical limit: **4–6 concurrent FLOW/EVENT tasks** before heap pressure caus
 - **Boot time:** `_boot_connect()` retries WiFi + MQTT with exponential backoff (2 s → 4 → 8 → … → 30 s cap) until the device is connected. The device never halts on a failed first connection.
 - **Connection timeout:** each MQTT connection attempt, at boot or at runtime, gives up after 10 s without an answer from the broker (`connect(timeout=10)`, which also covers the subscription), so a lost CONNACK does not freeze the device: the attempt fails and is retried. After that, `umqtt.simple` puts the socket back in blocking mode with no timeout; the loop does not depend on it, because `check_msg()` never blocks.
 - **Runtime:** if 3 consecutive loop errors are detected, or a keepalive ping fails, the WiFi + MQTT connect sequence is re-run without rebooting the device. A connection closed by the broker counts as one of these errors: `check_msg()` raises `OSError(-1)` at end of stream (with no data it returns `None`), so it is noticed in under a second. Active FLOW and EVENT tasks survive reconnection; their deadlines are advanced to skip missed periods. `defaultFlows` are started only on the first connection after boot.
+
+### Watchdog
+
+A software watchdog (`machine.Timer(-1)`, checked every 30 s) resets the device when the `boot.py` loop has not turned for 5 minutes (for example, `umqtt.simple` waiting forever for the rest of a packet) or when there has been no broker for 30 minutes. Before `machine.reset()` it writes the reason (`parado` or `sem_broker`) to RTC memory, which survives the reset, and the next `HEALTH` reports it in `watchdog`. A reset that is not the watchdog's (power, exception) shows `watchdog: null`.
+
+After Ctrl-C at the REPL the timer keeps running and resets the board within 5 minutes. To work at the REPL, stop it first:
+
+```python
+import tatu; tatu.parar_watchdog()
+```
 
 ### Hidden SSIDs
 

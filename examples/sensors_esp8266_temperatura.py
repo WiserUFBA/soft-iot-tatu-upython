@@ -20,7 +20,8 @@
 #
 # Leitura fora da faixa do sensor (-40 a 125 °C) lança exceção, e o TATU publica
 # SENSOR_READ_ERROR. Com o sensor desconectado, o A0 fica perto de 0, abaixo do
-# limite de -40 °C. O LM358 da placa em 3,3 V limita a faixa útil (ver #25).
+# limite de -40 °C. Em 3,3 V, o LM358 da placa não travou a leitura na faixa de
+# temperatura de uma sala (ver WiserUFBA/iot-infrastructure#25).
 #
 # Validação em hardware: WiserUFBA/iot-infrastructure#36.
 

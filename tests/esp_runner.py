@@ -17,8 +17,12 @@ import types
 UMQTT_SRC = sys.argv[1]
 sys.path.insert(0, os.getcwd())
 
-# ujson -> json
-sys.modules["ujson"] = json
+# ujson -> json, but dumps keeps non-ASCII characters as they are, like MicroPython
+# (CPython escapes them by default, which would hide a length counted in characters)
+ujson = types.ModuleType("ujson")
+ujson.load, ujson.loads = json.load, json.loads
+ujson.dumps = lambda obj: json.dumps(obj, ensure_ascii=False)
+sys.modules["ujson"] = ujson
 
 # gc.mem_free does not exist on CPython
 gc.mem_free = lambda: 30000

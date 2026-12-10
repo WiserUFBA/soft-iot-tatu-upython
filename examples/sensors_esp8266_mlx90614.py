@@ -23,6 +23,7 @@
 #
 # Validação em hardware: WiserUFBA/iot-infrastructure#35.
 
+import utime
 from machine import Pin, SoftI2C
 
 _ADDR = 0x5A
@@ -43,11 +44,17 @@ def _pec(data):
 
 
 def _read_celsius(reg):
-    try:
-        data = _i2c.readfrom_mem(_ADDR, reg, 3)  # LSB, MSB, PEC
-    except OSError as e:
-        raise RuntimeError('MLX90614 sem resposta no I2C (0x5A): %s' % e)
-    if _pec(bytes([_ADDR << 1, reg, (_ADDR << 1) | 1, data[0], data[1]])) != data[2]:
+    # PEC inválido aparece na primeira leitura depois de ligar o nó: a leitura é
+    # repetida uma vez antes de virar SENSOR_READ_ERROR.
+    for _ in range(2):
+        try:
+            data = _i2c.readfrom_mem(_ADDR, reg, 3)  # LSB, MSB, PEC
+        except OSError as e:
+            raise RuntimeError('MLX90614 sem resposta no I2C (0x5A): %s' % e)
+        if _pec(bytes([_ADDR << 1, reg, (_ADDR << 1) | 1, data[0], data[1]])) == data[2]:
+            break
+        utime.sleep_ms(10)
+    else:
         raise RuntimeError('MLX90614: PEC inválido no registrador 0x%02x' % reg)
     raw = data[0] | (data[1] << 8)
     if raw & 0x8000:

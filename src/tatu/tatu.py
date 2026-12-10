@@ -53,12 +53,19 @@ def _read(name):
     return getattr(sensors, name)()
 
 
+def _pub(topic, obj, retain=False):
+    # Em bytes: o umqtt.simple calcula o tamanho do pacote com len(), que numa str
+    # conta caracteres. Com acento (2 bytes em UTF-8), o tamanho saía curto, o
+    # broker recebia o JSON sem o último byte e fechava a conexão.
+    _client.publish(topic, ujson.dumps(obj).encode(), retain)
+
+
 def _pub_err(code, message=''):
     try:
         payload = {'code': code}
         if message:
             payload['message'] = message
-        _client.publish(_topic(_data['topicErr']), ujson.dumps(payload))
+        _pub(_topic(_data['topicErr']), payload)
     except OSError:
         raise
     except Exception:
@@ -152,7 +159,7 @@ def _do_start(msg):
             data = {s['name']: [_read(s['name'])] for s in sl}
             header = {'method': 'GET', 'device': device, 'sensor': sensor_name}
             payload = {'sensors': [{k: v} for k, v in data.items()]}
-            _client.publish(topic, ujson.dumps({'header': header, 'payload': payload}))
+            _pub(topic, {'header': header, 'payload': payload})
         except OSError:
             raise
         except Exception as e:
@@ -225,7 +232,7 @@ def _do_start(msg):
                     'time': {'collect': collect_ms // 1000, 'publish': publish_ms // 1000},
                 }
                 payload = {'sensors': [{k: [v]} for k, v in initial.items()]}
-                _client.publish(topic, ujson.dumps({'header': header, 'payload': payload}))
+                _pub(topic, {'header': header, 'payload': payload})
             except OSError:
                 raise
             except Exception:
@@ -238,7 +245,7 @@ def _do_start(msg):
             fn = getattr(sensors, sensor_name)
             result = fn(value) if value is not None else fn()
             header = {'method': 'POST', 'device': device, 'sensor': sensor_name, 'value': result}
-            _client.publish(topic, ujson.dumps({'header': header, 'payload': {'value': result}}))
+            _pub(topic, {'header': header, 'payload': {'value': result}})
         except OSError:
             raise
         except Exception as e:
@@ -268,7 +275,7 @@ def _tick_flow(task, now, device, topic):
         payload = {'sensors': [{k: list(v)} for k, v in task['buf'].items()]}
         fase(b'/pub')
         try:
-            _client.publish(topic, ujson.dumps({'header': header, 'payload': payload}))
+            _pub(topic, {'header': header, 'payload': payload})
         except OSError:
             task['errors'] += 1
             task['total_errors'] += 1
@@ -310,7 +317,7 @@ def _tick_event(task, now, device, topic):
                 payload = {'sensors': [{k: [v]} for k, v in new_vals.items()]}
                 fase(b'/pub')
                 try:
-                    _client.publish(topic, ujson.dumps({'header': header, 'payload': payload}))
+                    _pub(topic, {'header': header, 'payload': payload})
                 except OSError:
                     task['errors'] += 1
                     task['total_errors'] += 1
@@ -340,7 +347,7 @@ def _tick_event(task, now, device, topic):
             payload = {'sensors': [{k: list(v)} for k, v in task['buf'].items()]}
             fase(b'/pub')
             try:
-                _client.publish(topic, ujson.dumps({'header': header, 'payload': payload}))
+                _pub(topic, {'header': header, 'payload': payload})
             except OSError:
                 task['errors'] += 1
                 task['total_errors'] += 1
@@ -420,8 +427,8 @@ def connected():
     global _conexoes, _health_ms
     _conexoes += 1
     _health_ms = None
-    _client.publish(_topic(_data.get('topicHeartbeat', '/HEARTBEAT')),
-                    ujson.dumps({'device': _data['deviceName'], 'status': 'ok'}), True)
+    _pub(_topic(_data.get('topicHeartbeat', '/HEARTBEAT')),
+         {'device': _data['deviceName'], 'status': 'ok'}, True)
 
 
 def _ligado_h():
@@ -441,7 +448,7 @@ def health_tick():
     _health_ms = now
     fase(b'/saude')
     gc.collect()
-    _client.publish(_topic(_data.get('topicHealth', '/HEALTH')), ujson.dumps({
+    _pub(_topic(_data.get('topicHealth', '/HEALTH')), {
         'device': _data['deviceName'],
         'sinal': network.WLAN(network.STA_IF).status('rssi'),
         'heap_livre': gc.mem_free(),
@@ -450,7 +457,7 @@ def health_tick():
         'reset': _RESET,
         'watchdog': _WD,
         'fase': _FASE,
-    }), True)
+    }, True)
 
 
 def fase(f):

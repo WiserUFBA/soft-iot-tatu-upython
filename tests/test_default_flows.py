@@ -218,6 +218,28 @@ def main():
     check("no new error after the sensor recovers",
           [e for e in errors(t_r + 0.5) if "temperatureSensor" in e.get("message", "")] == [])
 
+    print("== error message with accents (the MQTT length must count bytes, not characters)")
+    t_a = time.monotonic()
+    out0 = stdout(d)
+    write_file(d, "temp_fail.txt", "leitura inválida: 85 °C")
+    time.sleep(3.5)
+    os.remove(os.path.join(d, "temp_fail.txt"))
+    acc = []
+    for ts, raw in broker.messages(ERR):
+        if ts >= t_a:
+            try:
+                acc.append(json.loads(raw))
+            except ValueError:
+                acc.append({"invalid JSON": raw.decode("utf-8", "replace")})
+    check("accented error arrives as whole JSON with the exact text",
+          {"code": "SENSOR_READ_ERROR", "message": "temperatureSensor: leitura inválida: 85 °C"} in acc
+          and all("invalid JSON" not in e for e in acc), str(acc))
+    time.sleep(1.5)
+    out = stdout(d)
+    check("the broker keeps the connection after the accented message",
+          out.count("mqtt ok, subscribed") == out0.count("mqtt ok, subscribed")
+          and out.count("reconectando...") == out0.count("reconectando..."), out[-300:])
+
     print("== sensor read error in EVENT (the task goes on)")
     t_v = time.monotonic()
     set_flame(d, "erro")

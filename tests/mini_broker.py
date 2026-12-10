@@ -144,6 +144,11 @@ class MiniBroker:
                     with self._lock:
                         self._clients[sock]["will"] = None
                     break
+                else:
+                    # Like Mosquitto: an unexpected packet type is a protocol error and
+                    # the broker closes the connection (this is what a PUBLISH with a
+                    # remaining length shorter than its bytes ends up causing).
+                    break
         except (ConnectionError, OSError):
             pass
         finally:

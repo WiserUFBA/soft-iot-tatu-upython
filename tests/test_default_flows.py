@@ -218,6 +218,28 @@ def main():
     check("no new error after the sensor recovers",
           [e for e in errors(t_r + 0.5) if "temperatureSensor" in e.get("message", "")] == [])
 
+    print("== error message with accents (the MQTT length must count bytes, not characters)")
+    t_a = time.monotonic()
+    out0 = stdout(d)
+    write_file(d, "temp_fail.txt", "leitura inválida: 85 °C")
+    time.sleep(3.5)
+    os.remove(os.path.join(d, "temp_fail.txt"))
+    acc = []
+    for ts, raw in broker.messages(ERR):
+        if ts >= t_a:
+            try:
+                acc.append(json.loads(raw))
+            except ValueError:
+                acc.append({"invalid JSON": raw.decode("utf-8", "replace")})
+    check("accented error arrives as whole JSON with the exact text",
+          {"code": "SENSOR_READ_ERROR", "message": "temperatureSensor: leitura inválida: 85 °C"} in acc
+          and all("invalid JSON" not in e for e in acc), str(acc))
+    time.sleep(1.5)
+    out = stdout(d)
+    check("the broker keeps the connection after the accented message",
+          out.count("mqtt ok, subscribed") == out0.count("mqtt ok, subscribed")
+          and out.count("reconectando...") == out0.count("reconectando..."), out[-300:])
+
     print("== sensor read error in EVENT (the task goes on)")
     t_v = time.monotonic()
     set_flame(d, "erro")
@@ -321,10 +343,10 @@ def main():
     hs = health(t8)
     check("HEALTH right after connecting and every 1.5 s in the test (%d in 4 s)" % len(hs), len(hs) >= 2)
     check("HEALTH fields", bool(hs) and sorted(hs[0]) == sorted(
-        ["device", "sinal", "heap_livre", "ligado_h", "conexoes", "reset", "watchdog"]), str(hs[:1]))
-    check("HEALTH after power-on: reset 0, no watchdog, 1 connection",
-          bool(hs) and (hs[0]["reset"], hs[0]["watchdog"], hs[0]["conexoes"], hs[0]["sinal"], hs[0]["heap_livre"])
-          == (0, None, 1, -55, 30000), str(hs[:1]))
+        ["device", "sinal", "heap_livre", "ligado_h", "conexoes", "reset", "watchdog", "fase"]), str(hs[:1]))
+    check("HEALTH after power-on: reset 0, no watchdog, no phase, 1 connection",
+          bool(hs) and (hs[0]["reset"], hs[0]["watchdog"], hs[0]["fase"], hs[0]["conexoes"], hs[0]["sinal"],
+                        hs[0]["heap_livre"]) == (0, None, None, 1, -55, 30000), str(hs[:1]))
     check("HEALTH retained", retained(HEALTH) is not None)
     broker.drop(DEV)
     t_d = time.monotonic()
@@ -345,6 +367,60 @@ def main():
     stop(p)
     shutil.rmtree(d, ignore_errors=True)
 
+    def wlan_calls(d):
+        try:
+            with open(os.path.join(d, "wlan_calls.txt")) as f:
+                return [line.split(" ", 1)[1].strip() for line in f]
+        except OSError:
+            return []
+
+    print("== Wi-Fi drop (the old socket is closed and the radio is left to the firmware)")
+    d = make_node(broker.port, [{"method": "FLOW", "time": {"collect": 1, "publish": 1}}])
+    p = start(d)
+    time.sleep(3)
+    boot_calls = wlan_calls(d)
+    check("boot turns the interface off and on and connects",
+          boot_calls == ["active(False)", "active(True)", "connect"], str(boot_calls))
+    write_file(d, "wifi_off.txt", "")
+    broker.drop(DEV)
+    time.sleep(4)
+    out = stdout(d)
+    check("the device notices the drop", "reconectando..." in out, out[-300:])
+    check("no MQTT attempt while the Wi-Fi is down", out.count("mqtt ok, subscribed") == 1
+          and "reconexao err" not in out, out[-300:])
+    check("the interface is not turned off or reconnected by hand during the drop",
+          wlan_calls(d) == boot_calls, str(wlan_calls(d)))
+    os.remove(os.path.join(d, "wifi_off.txt"))
+    t_w = time.monotonic()
+    back = False
+    for _ in range(25):
+        time.sleep(0.2)
+        if stdout(d).count("mqtt ok, subscribed") >= 2:
+            back = True
+            break
+    time.sleep(2.5)
+    out = stdout(d)
+    check("back on MQTT in under 5 s after the Wi-Fi returns (%.1f s)" % (time.monotonic() - 2.5 - t_w),
+          back and "wifi de volta" in out, out[-300:])
+    check("still no active() or connect() after the drop", wlan_calls(d) == boot_calls, str(wlan_calls(d)))
+    check("FLOW resumes after the Wi-Fi drop", len(flows(res(t_w + 1))) >= 1)
+    stop(p)
+    shutil.rmtree(d, ignore_errors=True)
+
+    print("== phase of the last reset (hardware watchdog in the middle of a publish)")
+    d = make_node(broker.port, None)
+    write_file(d, "reset_cause.txt", "1")
+    with open(os.path.join(d, "rtc_memory.bin"), "wb") as f:
+        f.write(b"/pub")
+    t_f = time.monotonic()
+    p = start(d, "1500,600000,600000,500")
+    time.sleep(2.5)
+    hs = health(t_f)
+    check("HEALTH with reset 1, no watchdog mark and phase 'pub'",
+          bool(hs) and (hs[0]["reset"], hs[0]["watchdog"], hs[0]["fase"]) == (1, None, "pub"), str(hs[:1]))
+    stop(p)
+    shutil.rmtree(d, ignore_errors=True)
+
     print("== watchdog: loop stuck waiting for the rest of a packet")
     d = make_node(broker.port, None)
     p = start(d, "600000,3000,600000,500")
@@ -358,8 +434,8 @@ def main():
     p = start(d, "600000,3000,600000,500")  # the boot after machine.reset()
     time.sleep(2.5)
     hs = health(t9)
-    check("next boot: HEALTH with reset 4 and watchdog 'parado'",
-          bool(hs) and (hs[0]["reset"], hs[0]["watchdog"]) == (4, "parado"), str(hs[:1]))
+    check("next boot: HEALTH with reset 4, watchdog 'parado' and phase 'msg' (stuck in check_msg)",
+          bool(hs) and (hs[0]["reset"], hs[0]["watchdog"], hs[0]["fase"]) == (4, "parado", "msg"), str(hs[:1]))
     stop(p)
     t10 = time.monotonic()
     p = start(d, "600000,3000,600000,500")
@@ -382,7 +458,8 @@ def main():
         mark = f.read()
     check("watchdog restarts a device that cannot reach the broker (exit %s after %.1f s)" % (rc, dt),
           rc == 3 and 4 <= dt <= 10, stdout(d)[-300:])
-    check("RTC memory holds 'sem_broker' for the next boot", mark == b"sem_broker", str(mark))
+    check("RTC memory holds 'sem_broker' and the phase for the next boot",
+          mark in (b"sem_broker/wifi", b"sem_broker/mqtt"), str(mark))
     shutil.rmtree(d, ignore_errors=True)
 
     print("== broker accepts TCP but never answers (connect gives up after 10 s)")

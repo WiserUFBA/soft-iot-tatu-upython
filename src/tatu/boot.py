@@ -12,6 +12,7 @@ with open('config.json') as f:
 
 
 def _connect_wifi():
+    # Só no boot, sem socket aberto: liga a interface do zero.
     sta = network.WLAN(network.STA_IF)
     sta.active(False)
     utime.sleep_ms(200)
@@ -27,6 +28,24 @@ def _connect_wifi():
     return False
 
 
+def _esperar_wifi():
+    # Depois de uma queda do Wi-Fi, o próprio firmware reconecta ao AP. Desligar e
+    # religar a interface nessa hora pode derrubar a placa com exceção fatal
+    # (reset 2), então aqui só se espera. Se em 60 s não voltar, pede a conexão
+    # de novo, ainda sem desligar a interface.
+    sta = network.WLAN(network.STA_IF)
+    for _ in range(60):
+        if sta.isconnected():
+            print('wifi de volta', sta.ifconfig()[0])
+            return True
+        tatu.alive(False)
+        utime.sleep(1)
+    if sta.status() != network.STAT_CONNECTING:
+        sta.connect(_cfg['ssid'], _cfg['ssidPassword'])
+    print('wifi sem ip')
+    return False
+
+
 client = None
 
 
@@ -34,15 +53,26 @@ def _on_msg(topic, msg):
     tatu.on_message(msg)
 
 
-def _mqtt_connect():
+def _fechar(c):
+    # Fecha o socket sem mandar DISCONNECT: com a rede caída a escrita pode
+    # travar ou falhar, e sem DISCONNECT o broker publica o Last Will.
+    try:
+        c.sock.close()
+    except Exception:
+        pass
+
+
+def _fechar_mqtt():
     global client
     if client is not None:
-        try:
-            client.disconnect()
-        except Exception:
-            pass
+        _fechar(client)
         client = None
     gc.collect()
+
+
+def _mqtt_connect():
+    global client
+    _fechar_mqtt()
     c = MQTTClient(
         _cfg['deviceName'],
         _cfg['mqttBroker'],
@@ -55,9 +85,14 @@ def _mqtt_connect():
     tatu.set_will(c, _cfg)
     # Sem resposta do broker em 10 s, o connect ou o subscribe levantam OSError e
     # quem chamou tenta de novo. Sem timeout, o nó ficaria esperando para sempre.
-    c.connect(clean_session=True, timeout=10)
+    # Na falha o socket da tentativa é fechado: cada um aberto ocupa memória do lwIP.
     sub = (_cfg['topicPrefix'] + _cfg['deviceName'] + _cfg['topicReq'] + '/#').encode()
-    c.subscribe(sub)
+    try:
+        c.connect(clean_session=True, timeout=10)
+        c.subscribe(sub)
+    except Exception:
+        _fechar(c)
+        raise
     client = c
     tatu.init(client, _cfg)
     tatu.connected()
@@ -69,12 +104,14 @@ def _boot_connect():
     delay = 2
     while True:
         tatu.alive(False)
+        tatu.fase(b'/wifi')
         if not _connect_wifi():
             print('wifi falhou, retry em', delay, 's')
             utime.sleep(delay)
             delay = min(30, delay * 2)
             continue
         try:
+            tatu.fase(b'/mqtt')
             _mqtt_connect()
             return
         except Exception as e:
@@ -99,6 +136,7 @@ while True:
         _dead_count += 1
     else:
         try:
+            tatu.fase(b'/msg')
             client.check_msg()
             tatu.tick()
             tatu.health_tick()
@@ -116,6 +154,7 @@ while True:
 
     if client is not None and utime.ticks_diff(now, _last_ping_ms) >= _PING_MS:
         try:
+            tatu.fase(b'/ping')
             client.ping()
         except Exception:
             _dead_count += 3
@@ -124,14 +163,18 @@ while True:
     if _dead_count >= 3:
         _dead_count = 0
         print('reconectando...')
-        sta = network.WLAN(network.STA_IF)
-        if not sta.isconnected():
-            _connect_wifi()
-        try:
-            _mqtt_connect()
-            _last_ping_ms = utime.ticks_ms()
-        except Exception as e2:
-            print('reconexao err:', e2)
-            utime.sleep(5)
+        # Primeiro fecha o socket antigo, depois cuida do Wi-Fi.
+        tatu.fase(b'/fecha')
+        _fechar_mqtt()
+        tatu.fase(b'/wifi')
+        if network.WLAN(network.STA_IF).isconnected() or _esperar_wifi():
+            try:
+                tatu.fase(b'/mqtt')
+                _mqtt_connect()
+                _last_ping_ms = utime.ticks_ms()
+            except Exception as e2:
+                print('reconexao err:', e2)
+                utime.sleep(5)
 
+    tatu.fase(b'/dorme')
     utime.sleep_ms(200)

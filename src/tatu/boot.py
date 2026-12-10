@@ -12,13 +12,15 @@ with open('config.json') as f:
 
 
 def _connect_wifi():
-    # Só no boot, sem socket aberto: liga a interface do zero.
+    # Só no boot, sem socket aberto: liga a interface do zero e escolhe o ponto de
+    # acesso (tatu.conectar_wifi).
     sta = network.WLAN(network.STA_IF)
     sta.active(False)
     utime.sleep_ms(200)
     sta.active(True)
     gc.collect()
-    sta.connect(_cfg['ssid'], _cfg['ssidPassword'])
+    tatu.conectar_wifi(sta, _cfg['ssid'], _cfg['ssidPassword'])
+    tatu.fase(b'/wifi')
     for _ in range(15):
         utime.sleep(1)
         if sta.isconnected():
@@ -127,6 +129,7 @@ _boot_connect()
 _dead_count = 0
 _last_ping_ms = utime.ticks_ms()
 _PING_MS = 30000
+_sta = network.WLAN(network.STA_IF)
 
 while True:
     now = utime.ticks_ms()
@@ -151,6 +154,20 @@ while True:
             print('loop err:', e)
             _dead_count += 1
             gc.collect()
+
+    if client is not None and _dead_count == 0:
+        _novo = tatu.ap_melhor(_sta)
+        if _novo:
+            # Sinal fraco e um ponto de acesso conhecido bem mais forte: fecha o MQTT,
+            # troca e deixa a reconexão abaixo voltar ao broker.
+            print('trocando de ponto de acesso')
+            _fechar_mqtt()
+            try:
+                if not tatu.tentar_ap(_sta, _cfg['ssid'], _cfg['ssidPassword'], _novo[0], _novo[1]):
+                    _sta.connect(_cfg['ssid'], _cfg['ssidPassword'])
+            except OSError as e:
+                print('troca err:', e)
+            _dead_count = 3
 
     if client is not None and utime.ticks_diff(now, _last_ping_ms) >= _PING_MS:
         try:

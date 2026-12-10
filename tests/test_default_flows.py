@@ -10,6 +10,7 @@ Exit code 1 on failure.
 """
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -109,11 +110,14 @@ def make_node(port, default_flows):
     return d
 
 
-def start(d, times=None):
-    # times: "health,parado,sem_broker,periodo" in ms, shorter than on the device
+def start(d, times=None, ap_ms=None):
+    # times: "health,parado,sem_broker,periodo" in ms, shorter than on the device;
+    # ap_ms: interval between access point searches while running
     env = dict(os.environ)
     if times:
         env["TATU_TIMES"] = times
+    if ap_ms:
+        env["TATU_AP_TROCA_MS"] = str(ap_ms)
     out = open(os.path.join(d, "stdout.txt"), "a")
     return subprocess.Popen([sys.executable, "-u", os.path.join(HERE, "esp_runner.py"), UMQTT],
                             cwd=d, stdout=out, stderr=subprocess.STDOUT, env=env)
@@ -153,6 +157,16 @@ def merged(msg):
 
 
 def main():
+    print("== const() names defined before any use (mpy-cross inlines a const only after its definition)")
+    # On CPython const() is a plain value, so the simulation cannot catch this: on the
+    # device, a _NAME = const(...) used above its definition is a NameError at run time.
+    with open(os.path.join(TATU_DIR, "tatu.py"), encoding="utf-8") as f:
+        lines = f.read().split("\n")
+    defs = {m.group(1): i for i, line in enumerate(lines) for m in [re.match(r"(_\w+) = const\(", line)] if m}
+    early = [(n, j + 1) for n, i in defs.items() for j, line in enumerate(lines[:i])
+             if re.search(r"\b%s\b" % n, line.split("#")[0])]
+    check("no const() name used before its definition (%d names)" % len(defs), bool(defs) and not early, str(early))
+
     broker = MiniBroker(0)
 
     def res(since):
@@ -343,7 +357,7 @@ def main():
     hs = health(t8)
     check("HEALTH right after connecting and every 1.5 s in the test (%d in 4 s)" % len(hs), len(hs) >= 2)
     check("HEALTH fields", bool(hs) and sorted(hs[0]) == sorted(
-        ["device", "sinal", "heap_livre", "ligado_h", "conexoes", "reset", "watchdog", "fase"]), str(hs[:1]))
+        ["device", "sinal", "ap", "freq", "heap_livre", "ligado_h", "conexoes", "reset", "watchdog", "fase"]), str(hs[:1]))
     check("HEALTH after power-on: reset 0, no watchdog, no phase, 1 connection",
           bool(hs) and (hs[0]["reset"], hs[0]["watchdog"], hs[0]["fase"], hs[0]["conexoes"], hs[0]["sinal"],
                         hs[0]["heap_livre"]) == (0, None, None, 1, -55, 30000), str(hs[:1]))
@@ -379,8 +393,8 @@ def main():
     p = start(d)
     time.sleep(3)
     boot_calls = wlan_calls(d)
-    check("boot turns the interface off and on and connects",
-          boot_calls == ["active(False)", "active(True)", "connect"], str(boot_calls))
+    check("boot turns the interface off and on, scans (nothing found) and connects without bssid",
+          boot_calls == ["active(False)", "active(True)", "disconnect", "scan", "disconnect", "connect"], str(boot_calls))
     write_file(d, "wifi_off.txt", "")
     broker.drop(DEV)
     time.sleep(4)
@@ -404,6 +418,112 @@ def main():
           back and "wifi de volta" in out, out[-300:])
     check("still no active() or connect() after the drop", wlan_calls(d) == boot_calls, str(wlan_calls(d)))
     check("FLOW resumes after the Wi-Fi drop", len(flows(res(t_w + 1))) >= 1)
+    stop(p)
+    shutil.rmtree(d, ignore_errors=True)
+
+    def write_aps(d, aps):
+        with open(os.path.join(d, "aps_sim.json"), "w") as f:
+            json.dump(aps, f)
+
+    def known(d):
+        # aps on the device: 6 bytes per BSSID, the most recent first
+        try:
+            with open(os.path.join(d, "aps"), "rb") as f:
+                x = f.read()
+        except OSError:
+            return []
+        return [":".join("%02x" % c for c in x[i:i + 6]) for i in range(0, len(x), 6)]
+
+    NEAR, NEAR_OTHER = "02:00:00:00:4c:d9", "02:00:00:00:4c:d8"  # two hidden networks on one AP
+    FAR, FAR_OTHER = "02:00:00:00:eb:09", "02:00:00:00:eb:08"
+
+    print("== access point choice at boot (hidden network, another hidden network on the same AP)")
+    d = make_node(broker.port, [{"method": "FLOW", "time": {"collect": 1, "publish": 1}}])
+    write_aps(d, [{"bssid": NEAR_OTHER, "canal": 4, "sinal": -35, "nossa": False},
+                  {"bssid": NEAR, "canal": 4, "sinal": -36, "nossa": True},
+                  {"bssid": FAR, "canal": 9, "sinal": -70, "nossa": True, "sdk": True}])
+    t_a = time.monotonic()
+    p = start(d, "1500,600000,600000,500")
+    time.sleep(3.5)
+    calls = wlan_calls(d)
+    check("first boot: scan, the other network fails, then the nearest AP of ours",
+          calls == ["active(False)", "active(True)", "disconnect", "scan", "disconnect",
+                    "connect bssid=" + NEAR_OTHER, "disconnect", "connect bssid=" + NEAR], str(calls))
+    check("the AP that worked is saved in aps (and only it)", known(d) == [NEAR], str(known(d)))
+    hs = health(t_a)
+    check("HEALTH with the chosen AP, its frequency and signal",
+          bool(hs) and (hs[0]["ap"], hs[0]["freq"], hs[0]["sinal"]) == (NEAR, 2427, -36), str(hs[:1]))
+    check("FLOW published after the choice", len(flows(res(t_a))) >= 1)
+    stop(p)
+    os.remove(os.path.join(d, "wlan_calls.txt"))
+    t_b = time.monotonic()
+    p = start(d, "1500,600000,600000,500")
+    time.sleep(3)
+    calls = wlan_calls(d)
+    check("second boot: the known AP goes first, no attempt on the other network",
+          calls == ["active(False)", "active(True)", "disconnect", "scan", "disconnect",
+                    "connect bssid=" + NEAR], str(calls))
+    hs = health(t_b)
+    check("second boot: HEALTH with the known AP", bool(hs) and hs[0]["ap"] == NEAR, str(hs[:1]))
+    stop(p)
+    shutil.rmtree(d, ignore_errors=True)
+
+    print("== no AP of the network answers by bssid (falls back to the SDK choice)")
+    d = make_node(broker.port, None)
+    write_aps(d, [{"bssid": NEAR_OTHER, "canal": 4, "sinal": -35, "nossa": False},
+                  {"bssid": FAR_OTHER, "canal": 9, "sinal": -64, "nossa": False},
+                  {"bssid": FAR, "canal": 9, "sinal": -70, "nossa": True, "sem_varredura": True}])
+    t_c = time.monotonic()
+    p = start(d, "1500,600000,600000,500")
+    time.sleep(3)
+    calls = wlan_calls(d)
+    check("both candidates fail and the device connects without bssid, as before",
+          calls == ["active(False)", "active(True)", "disconnect", "scan", "disconnect",
+                    "connect bssid=" + NEAR_OTHER, "disconnect", "connect bssid=" + FAR_OTHER,
+                    "disconnect", "connect"], str(calls))
+    check("nothing saved in aps", known(d) == [], str(known(d)))
+    hs = health(t_c)
+    check("HEALTH without ap (SDK choice) but with the frequency",
+          bool(hs) and (hs[0]["ap"], hs[0]["freq"]) == (None, 2452), str(hs[:1]))
+    stop(p)
+    shutil.rmtree(d, ignore_errors=True)
+
+    print("== weak signal while running: switch to a known AP 15 dB stronger, once per interval")
+    d = make_node(broker.port, [{"method": "FLOW", "time": {"collect": 1, "publish": 1}}])
+    with open(os.path.join(d, "aps"), "wb") as f:
+        f.write(bytes.fromhex((NEAR + FAR).replace(":", "")))
+    write_aps(d, [{"bssid": NEAR, "canal": 4, "sinal": -36, "nossa": True, "fora": True},
+                  {"bssid": FAR, "canal": 9, "sinal": -72, "nossa": True}])
+    t_e = time.monotonic()
+    p = start(d, "1000,600000,600000,500", 4000)
+    time.sleep(2.5)
+    hs = health(t_e)
+    check("boot with the near AP out of reach: on the far one", bool(hs) and hs[0]["ap"] == FAR, str(hs[:1]))
+    time.sleep(2)
+    out = stdout(d)
+    check("weak signal but no better AP in reach: no switch",
+          "trocando de ponto de acesso" not in out and wlan_calls(d).count("scan") == 2, str(wlan_calls(d)))
+    write_aps(d, [{"bssid": NEAR, "canal": 4, "sinal": -36, "nossa": True},
+                  {"bssid": FAR, "canal": 9, "sinal": -72, "nossa": True}])
+    t_f2 = time.monotonic()
+    ok = False
+    for _ in range(40):
+        time.sleep(0.25)
+        if any(h["ap"] == NEAR for h in health(t_f2)):
+            ok = True
+            break
+    out = stdout(d)
+    hs = health(t_f2)
+    check("near AP back in reach: switch within the interval (%.1f s)" % (time.monotonic() - t_f2),
+          ok and "trocando de ponto de acesso" in out, out[-400:])
+    check("after the switch: HEALTH on the near AP, 2 connections",
+          bool(hs) and (hs[-1]["ap"], hs[-1]["sinal"], hs[-1]["conexoes"]) == (NEAR, -36, 2), str(hs[-1:]))
+    check("only one MQTT reconnection", out.count("mqtt ok, subscribed") == 2, out[-400:])
+    t_g = time.monotonic()
+    time.sleep(2)
+    check("FLOW goes on after the switch", len(flows(res(t_g))) >= 1)
+    check("no further search while the signal is good",
+          wlan_calls(d).count("scan") == 3, str(wlan_calls(d)))
     stop(p)
     shutil.rmtree(d, ignore_errors=True)
 
@@ -459,7 +579,7 @@ def main():
     check("watchdog restarts a device that cannot reach the broker (exit %s after %.1f s)" % (rc, dt),
           rc == 3 and 4 <= dt <= 10, stdout(d)[-300:])
     check("RTC memory holds 'sem_broker' and the phase for the next boot",
-          mark in (b"sem_broker/wifi", b"sem_broker/mqtt"), str(mark))
+          mark in (b"sem_broker/wifi", b"sem_broker/ap", b"sem_broker/mqtt"), str(mark))
     shutil.rmtree(d, ignore_errors=True)
 
     print("== broker accepts TCP but never answers (connect gives up after 10 s)")

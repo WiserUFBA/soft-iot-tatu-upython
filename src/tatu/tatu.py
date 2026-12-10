@@ -1,4 +1,5 @@
 import gc, machine, network, ujson, utime
+from micropython import const
 
 _client = None
 _data = None
@@ -377,6 +378,26 @@ def tick():
             pass
 
 
+# Escolha do ponto de acesso. Sem bssid, o SDK do ESP8266 às vezes conecta num ponto
+# de acesso distante (-60 a -80 dBm, com outro a -35 no mesmo lugar) e só sai dele
+# reiniciando; nesse estado o nó travou bem mais (reset 1). Com a rede oculta, a
+# varredura não mostra o nome e cada ponto de acesso anuncia mais de uma rede oculta,
+# então a placa guarda no arquivo aps (6 bytes por BSSID, o mais recente primeiro) os
+# pontos de acesso em que já conectou: eles ganham 10 dB na ordem das tentativas. Um
+# bssid de outra rede dá STAT_NO_AP_FOUND em uns 7 s.
+_APS = 'aps'
+_APS_MAX = const(8)
+_AP_MS = const(10000)          # limite de cada tentativa por bssid
+_AP_TENTATIVAS = const(4)
+_AP_BONUS = const(10)          # dB a mais na ordem para um BSSID conhecido
+_AP_FRACO = const(-60)         # dBm; dois HEALTH seguidos abaixo disso procuram outro
+_AP_GANHO = const(15)          # dB a mais que o atual para trocar com o nó rodando
+_AP_TROCA_MS = const(3600000)  # no máximo uma procura por hora com o nó rodando
+_ap = None              # (bssid, canal) da última escolha; None: escolha do SDK
+_fracos = 0
+_troca_ms = None
+
+
 # Presença, saúde e watchdog (WiserUFBA/iot-infrastructure#49). Tópicos retidos:
 # - HEARTBEAT: 'ok' depois de cada conexão; o Last Will 'offline' o broker publica
 #   quando a conexão cai sem DISCONNECT (nó travado, sem energia ou sem rede).
@@ -441,16 +462,22 @@ def _ligado_h():
 
 
 def health_tick():
-    global _health_ms
+    global _health_ms, _fracos
     now = utime.ticks_ms()
     if _health_ms is not None and utime.ticks_diff(now, _health_ms) < _HEALTH_MS:
         return
     _health_ms = now
     fase(b'/saude')
     gc.collect()
+    sta = network.WLAN(network.STA_IF)
+    sinal = sta.status('rssi')
+    canal = sta.config('channel')
+    _fracos = _fracos + 1 if sinal < _AP_FRACO else 0
     _pub(_topic(_data.get('topicHealth', '/HEALTH')), {
         'device': _data['deviceName'],
-        'sinal': network.WLAN(network.STA_IF).status('rssi'),
+        'sinal': sinal,
+        'ap': _hex(_ap[0]) if _ap and _ap[1] == canal else None,
+        'freq': 2407 + 5 * canal,
         'heap_livre': gc.mem_free(),
         'ligado_h': _ligado_h(),
         'conexoes': _conexoes,
@@ -500,3 +527,102 @@ def parar_watchdog():
     # No REPL, depois do Ctrl-C, para a placa não reiniciar sozinha em 5 min.
     if _wd_timer is not None:
         _wd_timer.deinit()
+
+
+# Escolha do ponto de acesso: as constantes e o estado estão antes do health_tick,
+# que usa _AP_FRACO (o mpy-cross só troca um const() pelo valor depois da definição).
+
+
+def _hex(b):
+    return ':'.join('%02x' % x for x in b)
+
+
+def _aps():
+    try:
+        with open(_APS, 'rb') as f:
+            d = f.read()
+    except OSError:
+        return []
+    return [d[i:i + 6] for i in range(0, len(d) - 5, 6)]
+
+
+def _candidatas(sta, ssid):
+    # Redes ocultas e as que têm o nome da rede, da melhor para a pior:
+    # (sinal + bônus de conhecido, sinal, bssid, canal). A lista completa da
+    # varredura (uns 4,5 KB com 41 redes) é solta logo aqui.
+    conhecidos = _aps()
+    nome = ssid.encode()
+    l = None
+    for _ in range(3):
+        try:
+            l = sta.scan()
+            break
+        except OSError:
+            utime.sleep(1)
+    if not l:
+        return [], conhecidos
+    c = [(r[3] + (_AP_BONUS if r[1] in conhecidos else 0), r[3], r[1], r[2])
+         for r in l if r[5] or r[0] == nome]
+    l = None
+    gc.collect()
+    c.sort(reverse=True)
+    return c, conhecidos
+
+
+def tentar_ap(sta, ssid, senha, b, canal):
+    # Conecta só no ponto de acesso b. Desiste com senha errada, ponto de acesso não
+    # encontrado (outra rede oculta) ou falha, ou em 10 s.
+    global _ap
+    sta.disconnect()
+    sta.connect(ssid, senha, bssid=b)
+    for _ in range(_AP_MS // 250):
+        utime.sleep_ms(250)
+        if sta.isconnected():
+            _ap = (b, canal)
+            return True
+        if sta.status() in (network.STAT_WRONG_PASSWORD, network.STAT_NO_AP_FOUND, network.STAT_CONNECT_FAIL):
+            break
+    return False
+
+
+def conectar_wifi(sta, ssid, senha):
+    # No boot, com a interface recém-ligada: tenta os pontos de acesso da rede pelo
+    # bssid e, se nenhum der certo, deixa a escolha com o SDK, como antes. Quem chama
+    # espera o isconnected().
+    global _ap
+    fase(b'/ap')
+    _ap = None
+    sta.disconnect()  # a conexão automática do SDK, em andamento, faz a varredura falhar
+    try:
+        c, conhecidos = _candidatas(sta, ssid)
+        for _, sinal, b, canal in c[:_AP_TENTATIVAS]:
+            if tentar_ap(sta, ssid, senha, b, canal):
+                print('ponto de acesso', _hex(b), sinal)
+                if b not in conhecidos:
+                    conhecidos.insert(0, b)
+                    with open(_APS, 'wb') as f:
+                        f.write(b''.join(conhecidos[:_APS_MAX]))
+                return True
+    except OSError as e:
+        print('ponto de acesso err:', e)
+    sta.disconnect()
+    sta.connect(ssid, senha)
+    return False
+
+
+def ap_melhor(sta):
+    # Com o nó rodando, depois de dois HEALTH seguidos com sinal fraco e no máximo
+    # uma vez por hora: um ponto de acesso conhecido pelo menos 15 dB mais forte que
+    # o atual, ou None.
+    global _fracos, _troca_ms
+    if _fracos < 2 or (_troca_ms is not None and utime.ticks_diff(utime.ticks_ms(), _troca_ms) < _AP_TROCA_MS):
+        return None
+    _fracos = 0
+    _troca_ms = utime.ticks_ms()
+    fase(b'/ap')
+    atual = sta.status('rssi')
+    c, conhecidos = _candidatas(sta, _data['ssid'])
+    for _, sinal, b, canal in c:
+        if b in conhecidos and sinal >= atual + _AP_GANHO:
+            return b, canal
+    return None

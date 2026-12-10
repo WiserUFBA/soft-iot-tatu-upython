@@ -24,6 +24,11 @@ ujson.load, ujson.loads = json.load, json.loads
 ujson.dumps = lambda obj: json.dumps(obj, ensure_ascii=False)
 sys.modules["ujson"] = ujson
 
+# micropython.const: inlined by mpy-cross on the device, a plain value here
+micropython = types.ModuleType("micropython")
+micropython.const = lambda x: x
+sys.modules["micropython"] = micropython
+
 # gc.mem_free does not exist on CPython
 gc.mem_free = lambda: 30000
 
@@ -40,8 +45,39 @@ sys.modules["utime"] = utime
 
 
 # network: Wi-Fi connected, except while the file wifi_off.txt exists in the device
-# folder (station out of the AP, status STAT_NO_AP_FOUND). Calls to active() and
-# connect() are appended to wlan_calls.txt, so a test can see what boot.py did.
+# folder (station out of the AP, status STAT_NO_AP_FOUND). Calls to active(),
+# connect(), disconnect() and scan() are appended to wlan_calls.txt, so a test can
+# see what boot.py did.
+#
+# Access points come from aps_sim.json in the device folder, read on every call so a
+# test can change them while the device runs: a list of {"bssid": "aa:bb:..",
+# "canal": 4, "sinal": -36, "nossa": true}, all hidden networks. "nossa": false is
+# another hidden network on the same AP (connect with its bssid fails with
+# STAT_NO_AP_FOUND), "fora": true leaves the AP out of reach and "sem_varredura": true
+# hides it from the scan (only connect() without bssid finds it). Without the file the
+# scan finds nothing and connect() without bssid joins a default AP (-55 dBm,
+# channel 6). connect() without bssid joins the AP marked "sdk": true, else the
+# first one of the network in reach, like the SDK that does not pick the strongest.
+_DEFAULT_AP = {"bssid": None, "canal": 6, "sinal": -55}
+_wlan = {"ap": None, "pronto": 0.0, "falha": False}
+
+
+def _aps_sim():
+    try:
+        with open("aps_sim.json") as f:
+            return [a for a in json.load(f) if not a.get("fora")]
+    except OSError:
+        return None
+
+
+def _ap_atual():
+    aps = _aps_sim()
+    b = _wlan["ap"]
+    if b is None or aps is None:
+        return _DEFAULT_AP if b is None else None
+    return next((a for a in aps if a["bssid"] == b), None)
+
+
 class _WLAN:
     def __init__(self, iface):
         pass
@@ -55,24 +91,66 @@ class _WLAN:
             self._log("active(%s)" % v)
         return True
 
-    def connect(self, ssid, pwd):
+    def connect(self, ssid, pwd, bssid=None):
+        aps = _aps_sim()
+        _wlan["pronto"] = _time.monotonic() + 0.3
+        _wlan["falha"] = False
+        if bssid is not None:
+            b = ":".join("%02x" % x for x in bssid)
+            self._log("connect bssid=%s" % b)
+            a = next((a for a in aps or [] if a["bssid"] == b), None)
+            if a and a.get("nossa"):
+                _wlan["ap"] = b
+            else:
+                _wlan["ap"], _wlan["falha"] = None, True
+            return
         self._log("connect")
+        if aps is None:
+            _wlan["ap"] = None
+            return
+        nossas = [a for a in aps if a.get("nossa")]
+        escolha = next((a for a in nossas if a.get("sdk")), nossas[0] if nossas else None)
+        _wlan["ap"] = escolha["bssid"] if escolha else None
+        _wlan["falha"] = escolha is None
+
+    def disconnect(self):
+        self._log("disconnect")
+        _wlan["ap"], _wlan["falha"], _wlan["pronto"] = None, True, float("inf")
+
+    def scan(self):
+        self._log("scan")
+        return [(b"", bytes(int(x, 16) for x in a["bssid"].split(":")), a["canal"], a["sinal"], 3, 1)
+                for a in _aps_sim() or [] if not a.get("sem_varredura")]
 
     def isconnected(self):
-        return not os.path.exists("wifi_off.txt")
+        return (not os.path.exists("wifi_off.txt") and not _wlan["falha"]
+                and _time.monotonic() >= _wlan["pronto"] and _ap_atual() is not None)
 
     def ifconfig(self):
         return ("127.0.0.1", "255.0.0.0", "127.0.0.1", "127.0.0.1")
 
+    def config(self, param):
+        a = _ap_atual() or _DEFAULT_AP
+        return a["canal"]
+
     def status(self, param=None):
         if param == "rssi":
-            return -55
-        return 5 if self.isconnected() else 3
+            a = _ap_atual() or _DEFAULT_AP
+            return a["sinal"]
+        if self.isconnected():
+            return 5
+        if os.path.exists("wifi_off.txt") or _wlan["falha"]:
+            return 3
+        return 1
 
 
 network = types.ModuleType("network")
 network.STA_IF = 0
 network.STAT_CONNECTING = 1
+network.STAT_WRONG_PASSWORD = 2
+network.STAT_NO_AP_FOUND = 3
+network.STAT_CONNECT_FAIL = 4
+network.STAT_GOT_IP = 5
 network.WLAN = _WLAN
 sys.modules["network"] = network
 
@@ -203,5 +281,9 @@ if os.environ.get("TATU_TIMES"):
     import tatu
     tatu._HEALTH_MS, tatu._PARADO_MS, tatu._SEM_BROKER_MS, tatu._WD_PERIODO_MS = (
         int(x) for x in os.environ["TATU_TIMES"].split(","))
+# Shorter interval between access point searches while running, in ms
+if os.environ.get("TATU_AP_TROCA_MS"):
+    import tatu
+    tatu._AP_TROCA_MS = int(os.environ["TATU_AP_TROCA_MS"])
 
 runpy.run_path("boot.py", run_name="__main__")

@@ -35,29 +35,40 @@ utime.sleep_us = lambda us: _time.sleep(us / 1e6)
 sys.modules["utime"] = utime
 
 
-# network: Wi-Fi always connected
+# network: Wi-Fi connected, except while the file wifi_off.txt exists in the device
+# folder (station out of the AP, status STAT_NO_AP_FOUND). Calls to active() and
+# connect() are appended to wlan_calls.txt, so a test can see what boot.py did.
 class _WLAN:
     def __init__(self, iface):
         pass
 
+    def _log(self, call):
+        with open("wlan_calls.txt", "a") as f:
+            f.write("%.3f %s\n" % (_time.time(), call))
+
     def active(self, v=None):
+        if v is not None:
+            self._log("active(%s)" % v)
         return True
 
     def connect(self, ssid, pwd):
-        pass
+        self._log("connect")
 
     def isconnected(self):
-        return True
+        return not os.path.exists("wifi_off.txt")
 
     def ifconfig(self):
         return ("127.0.0.1", "255.0.0.0", "127.0.0.1", "127.0.0.1")
 
     def status(self, param=None):
-        return -55 if param == "rssi" else 5
+        if param == "rssi":
+            return -55
+        return 5 if self.isconnected() else 3
 
 
 network = types.ModuleType("network")
 network.STA_IF = 0
+network.STAT_CONNECTING = 1
 network.WLAN = _WLAN
 sys.modules["network"] = network
 

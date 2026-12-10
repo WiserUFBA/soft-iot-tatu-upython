@@ -72,9 +72,11 @@ def _sample(task, name):
     # (FLOW: a cada envio; EVENT: na próxima leitura boa). Um OSError do publish
     # do erro sobe para o boot.py, como os outros.
     try:
+        fase(b'/ler')
         return _read(name)
     except Exception as e:
         if name not in task['failed']:
+            fase(b'/pub')
             _pub_err('SENSOR_READ_ERROR', name + ': ' + str(e))
             task['failed'].append(name)
     return _NO_VALUE
@@ -264,6 +266,7 @@ def _tick_flow(task, now, device, topic):
             'time': {'collect': task['collect_ms'] // 1000, 'publish': task['publish_ms'] // 1000},
         }
         payload = {'sensors': [{k: list(v)} for k, v in task['buf'].items()]}
+        fase(b'/pub')
         try:
             _client.publish(topic, ujson.dumps({'header': header, 'payload': payload}))
         except OSError:
@@ -305,6 +308,7 @@ def _tick_event(task, now, device, topic):
                     'time': {'collect': task['collect_ms'] // 1000, 'publish': 0},
                 }
                 payload = {'sensors': [{k: [v]} for k, v in new_vals.items()]}
+                fase(b'/pub')
                 try:
                     _client.publish(topic, ujson.dumps({'header': header, 'payload': payload}))
                 except OSError:
@@ -334,6 +338,7 @@ def _tick_event(task, now, device, topic):
                 'time': {'collect': task['collect_ms'] // 1000, 'publish': task['publish_ms'] // 1000},
             }
             payload = {'sensors': [{k: list(v)} for k, v in task['buf'].items()]}
+            fase(b'/pub')
             try:
                 _client.publish(topic, ujson.dumps({'header': header, 'payload': payload}))
             except OSError:
@@ -369,11 +374,14 @@ def tick():
 # - HEARTBEAT: 'ok' depois de cada conexão; o Last Will 'offline' o broker publica
 #   quando a conexão cai sem DISCONNECT (nó travado, sem energia ou sem rede).
 # - HEALTH: logo depois de cada conexão e a cada 5 min (sinal, heap, horas ligado,
-#   conexões desde o boot e causa do último reset).
+#   conexões desde o boot, causa do último reset e a fase em que ele aconteceu).
 # O watchdog reinicia o nó com o laço do boot.py parado há 5 min (por exemplo, o
 # umqtt.simple esperando para sempre o resto de um pacote) ou sem broker há 30 min.
-# O motivo fica na memória do RTC, que sobrevive ao machine.reset(), e sai no
-# HEALTH do boot seguinte.
+# A memória do RTC, que sobrevive aos resets (só se perde sem energia), guarda
+# b'<motivo do watchdog>/<fase>'. A fase é o ponto do laço em que o nó está
+# (fase()); o motivo, o watchdog grava antes do machine.reset(). Os dois saem no
+# HEALTH do boot seguinte: depois de um reset por exceção (2) ou pelo watchdog do
+# hardware (1), a fase mostra onde o nó travou.
 _HEALTH_MS = 300000
 _PARADO_MS = 300000
 _SEM_BROKER_MS = 1800000
@@ -381,8 +389,15 @@ _WD_PERIODO_MS = 30000
 
 _rtc = machine.RTC()
 _RESET = machine.reset_cause()
-_WD = _rtc.memory().decode() or None
+try:
+    _m = _rtc.memory().decode().split('/', 1)
+except Exception:
+    _m = ['']
+_WD = _m[0] or None
+_FASE = _m[1] if len(_m) > 1 and _m[1] else None
+del _m
 _rtc.memory(b'')
+_fase = b''
 _conexoes = 0
 _health_ms = None
 _up_s = 0
@@ -424,6 +439,7 @@ def health_tick():
     if _health_ms is not None and utime.ticks_diff(now, _health_ms) < _HEALTH_MS:
         return
     _health_ms = now
+    fase(b'/saude')
     gc.collect()
     _client.publish(_topic(_data.get('topicHealth', '/HEALTH')), ujson.dumps({
         'device': _data['deviceName'],
@@ -433,7 +449,16 @@ def health_tick():
         'conexoes': _conexoes,
         'reset': _RESET,
         'watchdog': _WD,
+        'fase': _FASE,
     }), True)
+
+
+def fase(f):
+    # f: b'/<nome>'. Grava na memória do RTC só quando muda.
+    global _fase
+    if f != _fase:
+        _fase = f
+        _rtc.memory(f)
 
 
 def alive(conectado):
@@ -454,7 +479,7 @@ def _wd(t):
         motivo = b'sem_broker'
     else:
         return
-    _rtc.memory(motivo)
+    _rtc.memory(motivo + _fase)
     machine.reset()
 
 

@@ -367,18 +367,20 @@ The `ok` goes with QoS 0: in `umqtt.simple`, a QoS 1 publish waits for the PUBAC
 Right after each connection and then every 5 minutes, the device publishes on `{topicPrefix}{deviceName}/HEALTH`, retained:
 
 ```json
-{"device": "esp8266-01", "sinal": -61, "heap_livre": 22736, "ligado_h": 38.8, "conexoes": 3, "reset": 1, "watchdog": null, "fase": "pub"}
+{"device": "esp8266-01", "sinal": -61, "ap": "02:00:00:00:4c:d9", "freq": 2427, "heap_livre": 22736, "ligado_h": 38.8, "conexoes": 3, "reset": 1, "watchdog": null, "fase": "pub"}
 ```
 
 | Field | Meaning |
 |---|---|
 | `sinal` | WiFi RSSI in dBm |
+| `ap` | BSSID of the access point the device chose (see [Access point choice](#access-point-choice)), or `null` when the SDK chose it or the device has since moved to another channel. Same field as on the Raspberry Pi |
+| `freq` | Frequency of the current channel in MHz (2412 to 2472), from `WLAN.config('channel')`. Same field as on the Raspberry Pi |
 | `heap_livre` | `gc.mem_free()` after a `gc.collect()`, in bytes |
 | `ligado_h` | Hours since boot |
 | `conexoes` | Broker connections since boot (1 = no reconnection) |
 | `reset` | `machine.reset_cause()` of the last boot: 1 hardware watchdog, 2 fatal exception, 3 software watchdog, 4 `machine.reset()`, 5 deep sleep wake-up, 6 reset pin. On NodeMCU boards, plugging in the power also gives 6 (0 does not show up) |
 | `watchdog` | Why the TATU watchdog reset the device (`parado` or `sem_broker`, see [Watchdog](#watchdog)), or `null` |
-| `fase` | Where the loop was when the last reset happened, or `null`: `wifi`, `mqtt` (connecting), `msg` (`check_msg()`), `ler` (reading a sensor), `pub` (publishing), `saude` (`HEALTH`), `ping`, `fecha` (closing the old socket) or `dorme` (the 200 ms pause). Meaningful after a fatal exception (2), a hardware or software watchdog reset (1, 3) or a TATU watchdog reset; after a power cut it is usually `null` |
+| `fase` | Where the loop was when the last reset happened, or `null`: `wifi`, `ap` (choosing the access point), `mqtt` (connecting), `msg` (`check_msg()`), `ler` (reading a sensor), `pub` (publishing), `saude` (`HEALTH`), `ping`, `fecha` (closing the old socket) or `dorme` (the 200 ms pause). Meaningful after a fatal exception (2), a hardware or software watchdog reset (1, 3) or a TATU watchdog reset; after a power cut it is usually `null` |
 
 To clear the retained messages of a device taken out of service: `mosquitto_pub -r -n -t dev/<deviceName>/HEARTBEAT` and the same for `HEALTH`.
 
@@ -392,7 +394,7 @@ After WiFi + MQTT connect, heap available is ~25–30 KB. The polling loop is de
 
 Practical limit: **4–6 concurrent FLOW/EVENT tasks** before heap pressure causes instability.
 
-Presence, health and the watchdog add 1412 B to `tatu.mpy` (6008 B) and 6 lines to `boot.py`. Measured on two NodeMCU boards (MicroPython 1.29, one FLOW each) over 39 h of operation: `heap_livre` 23232 B right after connecting and 22688 to 22736 B from then on, with no downward trend. The loop phase in `HEALTH`, the reconnection that leaves the WiFi interface alone and publishing in bytes add 230 B to `tatu.mpy` (6238 B).
+Presence, health and the watchdog add 1412 B to `tatu.mpy` (6008 B) and 6 lines to `boot.py`. Measured on two NodeMCU boards (MicroPython 1.29, one FLOW each) over 39 h of operation: `heap_livre` 23232 B right after connecting and 22688 to 22736 B from then on, with no downward trend. The loop phase in `HEALTH`, the reconnection that leaves the WiFi interface alone and publishing in bytes add 230 B to `tatu.mpy` (6238 B). The access point choice adds 1397 B to `tatu.mpy` (7635 B) and 18 lines to `boot.py`. On a NodeMCU with the lab network in reach, the heap right after connecting went from 22320 to 19392 B: about 1.1 KB of that is held from the first scan on (a second scan takes nothing more), the rest is the code. A scan holds about 4.5 KB more while it runs (41 networks in reach) and gives it back.
 
 `tatu.py` is too large to be compiled on the device: imported as source, it raises `MemoryError` on a real ESP8266 (MicroPython 1.29, ~36 KB heap). It is uploaded precompiled as `tatu.mpy`, generated on the PC by `mpy-cross`. The `mpy-cross` version must match the firmware; otherwise the import fails with `ValueError: incompatible .mpy file`. `boot.py` and `sensors.py` stay as source: they are small and compile on the device. `boot.py` still runs `gc.collect()` and imports `tatu` before anything else, while the heap is still unfragmented. Keep this order.
 
@@ -404,6 +406,22 @@ Presence, health and the watchdog add 1412 B to `tatu.mpy` (6008 B) and 6 lines 
 - **Connection timeout:** each MQTT connection attempt, at boot or at runtime, gives up after 10 s without an answer from the broker (`connect(timeout=10)`, which also covers the subscription), so a lost CONNACK does not freeze the device: the attempt fails and is retried. After that, `umqtt.simple` puts the socket back in blocking mode with no timeout; the loop does not depend on it, because `check_msg()` never blocks.
 - **Message length:** every message goes to `publish()` as UTF-8 bytes (`ujson.dumps(...).encode()`, in `tatu._pub()`). `umqtt.simple` computes the packet length with `len()`, which on a `str` counts characters, not bytes: a message with an accented character (`inválido`, `°C`) went out 1 byte short per such character, the broker got the JSON without its last byte, read that byte as a malformed packet and closed the connection. The bytes copy lives only during the publish.
 - **Runtime:** if 3 consecutive loop errors are detected, or a keepalive ping fails, the device reconnects without rebooting. It first closes the old MQTT socket (no `DISCONNECT`, so the broker publishes the Last Will). If the WiFi is down, it does not turn the interface off and on, which with the MQTT socket still open can crash the ESP8266 with a fatal exception: the firmware reconnects to the AP by itself, and `boot.py` waits up to 60 s for it, then calls `connect()` again, still without turning the interface off. Once the WiFi is back, it connects to the broker again. A failed connection attempt closes its socket, so failed attempts do not use up lwIP memory. A connection closed by the broker counts as one of these errors: `check_msg()` raises `OSError(-1)` at end of stream (with no data it returns `None`), so it is noticed in under a second. Active FLOW and EVENT tasks survive reconnection; their deadlines are advanced to skip missed periods. `defaultFlows` are started only on the first connection after boot.
+
+### Access point choice
+
+With more than one access point of the network in reach, `connect()` without a BSSID lets the Espressif SDK pick one, and it does not always pick the strongest: in the WISER lab about one connection in six went to an access point at -60 to -80 dBm while another one in the same place gave -30 to -45 dBm. The ESP8266 never moves to another access point by itself, and the SDK's own reconnection goes back to the same one, so the device stayed there until the next reboot (up to 20 h). With a weak link the devices froze far more often (hardware watchdog resets).
+
+At boot, `tatu.conectar_wifi()` scans and tries the candidates by BSSID, strongest first, at most 4 of them:
+
+- Candidates are the hidden networks and the ones with the configured SSID. A hidden network does not show its name in a scan, and one access point may announce several hidden networks with consecutive BSSIDs; a BSSID of another network fails with `STAT_NO_AP_FOUND` after about 7 s, and the device moves on to the next one.
+- BSSIDs the device has connected to before are kept in the file `aps` on the device (6 bytes each, up to 8, the most recent first) and get 10 dB of bonus in the ordering, so the next boots go straight to them. The file is created by the device; do not upload it. To forget the known access points, remove it (`mpremote connect /dev/ttyUSB0 rm :aps`).
+- Each attempt gives up after 10 s. If no candidate works, the device connects without a BSSID, as before.
+
+While running, after two `HEALTH` messages in a row (5 minutes) below -60 dBm, the device scans again, at most once per hour, and moves to a known access point at least 15 dB stronger than the current one: it closes the MQTT socket, connects by BSSID and reconnects to the broker as after any other drop.
+
+With a BSSID, the SDK's own reconnection after a WiFi drop stays on that access point. If it disappears, the SDK gives up on the BSSID after about 14 s and joins another one by itself, and the check above moves the device back once a known strong access point is in reach.
+
+Measured with an ESP8266 on the lab network: a scan takes about 2 s; a connection by BSSID takes 2 to 4 s.
 
 ### Watchdog
 
@@ -419,7 +437,7 @@ import tatu; tatu.parar_watchdog()
 
 ### Hidden SSIDs
 
-`network.WLAN.connect()` on MicroPython supports hidden SSIDs natively — no extra configuration needed.
+`network.WLAN.connect()` on MicroPython supports hidden SSIDs natively, including a connection by BSSID: no extra configuration needed. See [Access point choice](#access-point-choice) for how the device picks among several access points of a hidden network.
 
 ### Installing files with ampy (alternative to mpremote)
 

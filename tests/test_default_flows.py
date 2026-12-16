@@ -38,6 +38,8 @@ def temperatureSensor():
             msg = f.read().strip()
     except OSError:
         return 25.0
+    if msg == "OSError":
+        raise OSError(110, "ETIMEDOUT")
     raise RuntimeError(msg or "simulated failure")
 
 def flameSensor():
@@ -252,6 +254,25 @@ def main():
     out = stdout(d)
     check("the broker keeps the connection after the accented message",
           out.count("mqtt ok, subscribed") == out0.count("mqtt ok, subscribed")
+          and out.count("reconectando...") == out0.count("reconectando..."), out[-300:])
+
+    print("== GET of a sensor that raises OSError, like the DHT22 (not a network error)")
+    out0 = stdout(d)
+    write_file(d, "temp_fail.txt", "OSError")
+    time.sleep(0.5)
+    t_g = time.monotonic()
+    for _ in range(4):
+        broker.publish(REQ, json.dumps({"method": "GET", "sensor": "temperatureSensor"}).encode())
+        time.sleep(0.4)
+    got = [e for e in errors(t_g) if "ETIMEDOUT" in e.get("message", "")
+           and not e["message"].startswith("temperatureSensor: ")]  # with the name: from the FLOW
+    check("each GET is answered with SENSOR_READ_ERROR", len(got) == 4
+          and all(e["code"] == "SENSOR_READ_ERROR" for e in got), str(errors(t_g)))
+    os.remove(os.path.join(d, "temp_fail.txt"))
+    time.sleep(1)
+    out = stdout(d)
+    check("the sensor error is not counted as a network error",
+          out.count("loop err:") == out0.count("loop err:")
           and out.count("reconectando...") == out0.count("reconectando..."), out[-300:])
 
     print("== sensor read error in EVENT (the task goes on)")

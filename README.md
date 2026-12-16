@@ -313,6 +313,7 @@ The tests run on the PC, with CPython, against a minimal local broker. They do n
 ```bash
 curl -o umqtt_simple.py https://raw.githubusercontent.com/micropython/micropython-lib/master/micropython/umqtt.simple/umqtt/simple.py
 python tests/test_tatu_common.py                    # src/common/tatu.py, with a fake clock
+python tests/test_tatu_esp8266.py                   # src/esp8266/tatu.py, GET and POST
 python tests/test_pico_w.py umqtt_simple.py         # Pico W, about 2 min
 python tests/test_default_flows.py umqtt_simple.py  # ESP8266, about 2 min
 ```

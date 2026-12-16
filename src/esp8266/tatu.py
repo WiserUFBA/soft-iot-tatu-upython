@@ -49,9 +49,14 @@ def _sensor_list(sensor_name):
     return [s for s in _data['sensors'] if s['name'] == sensor_name]
 
 
-def _read(name):
+def _read(name, *args):
+    # Um OSError do sensor (DHT22, I2C) sai como ValueError: fora daqui, OSError é
+    # sempre de rede, e o boot.py conta para reconectar.
     import sensors
-    return getattr(sensors, name)()
+    try:
+        return getattr(sensors, name)(*args)
+    except OSError as e:
+        raise ValueError(str(e))
 
 
 def _pub(topic, obj, retain=False):
@@ -240,11 +245,13 @@ def _do_start(msg):
                 pass
 
     elif method == 'POST':
+        # Só nomes da lista sensors, um por vez: o nome do nó não vale.
+        if sensor_name == device or not _sensor_list(sensor_name):
+            _pub_err('SENSOR_NOT_FOUND', sensor_name)
+            return
         value = msg.get('value')
         try:
-            import sensors
-            fn = getattr(sensors, sensor_name)
-            result = fn(value) if value is not None else fn()
+            result = _read(sensor_name, value) if value is not None else _read(sensor_name)
             header = {'method': 'POST', 'device': device, 'sensor': sensor_name, 'value': result}
             _pub(topic, {'header': header, 'payload': {'value': result}})
         except OSError:

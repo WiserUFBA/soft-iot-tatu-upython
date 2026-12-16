@@ -1,8 +1,13 @@
 # soft-iot-tatu-upython
 
-MicroPython implementation of the TATU protocol for ESP8266 devices.
+MicroPython implementation of the TATU protocol for ESP8266 and Raspberry Pi Pico W devices.
 
 TATU is a lightweight IoT protocol built on top of MQTT that lets a gateway or broker send commands to embedded devices to read sensors (GET, FLOW, EVENT) and write actuators (POST), and stop ongoing operations (STOP).
+
+| Board | Code | Guide |
+|---|---|---|
+| ESP8266 | `src/tatu/`, `examples/sensors_*.py` | this README |
+| Raspberry Pi Pico W | `src/common/`, `src/pico-w/`, `examples/pico-w/` | [src/pico-w/README.md](src/pico-w/README.md) |
 
 This implementation uses a **polling/tasks loop** — no threads, no uasyncio. `boot.py` drives a single tight loop calling `client.check_msg()` and `tatu.tick()` every 200 ms; `tatu.py` manages all active tasks using timestamps and a dict, with no blocking calls.
 

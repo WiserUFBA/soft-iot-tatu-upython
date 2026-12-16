@@ -2,18 +2,18 @@
 
 MicroPython implementation of the TATU protocol for microcontroller boards with WiFi.
 
-TATU is a lightweight IoT protocol built on top of MQTT that lets a gateway or broker send commands to embedded devices to read sensors (GET, FLOW, EVENT) and write actuators (POST), and stop ongoing operations (STOP). The canonical specification is in [soft-iot-tatu-spec](https://github.com/WiserUFBA/soft-iot-tatu-spec), version 1.1.
+TATU is a lightweight IoT protocol built on top of MQTT that lets a gateway or broker send commands to embedded devices to read sensors (GET, FLOW, EVENT) and write actuators (POST), and stop ongoing operations (STOP). The canonical specification is in [soft-iot-tatu-spec](https://github.com/WiserUFBA/soft-iot-tatu-spec). Each board follows a version of it (see [Boards](#boards)).
 
 This page has what is the same on every board. How to flash, upload and operate each board is in its guide.
 
 ## Boards
 
-| Board | Guide | Code | Sensor files |
-|---|---|---|---|
-| ESP8266 (NodeMCU, WeMos D1 Mini) | [src/esp8266/README.md](src/esp8266/README.md) | [`src/esp8266/`](src/esp8266) | [`examples/esp8266/`](examples/esp8266) |
-| Raspberry Pi Pico W | [src/pico-w/README.md](src/pico-w/README.md) | [`src/common/`](src/common), [`src/pico-w/`](src/pico-w) | [`examples/pico-w/`](examples/pico-w) |
+| Board | TATU version | Guide | Code | Sensor files |
+|---|---|---|---|---|
+| ESP8266 (NodeMCU, WeMos D1 Mini) | 1.1 | [src/esp8266/README.md](src/esp8266/README.md) | [`src/esp8266/`](src/esp8266) | [`examples/esp8266/`](examples/esp8266) |
+| Raspberry Pi Pico W | 1.2 | [src/pico-w/README.md](src/pico-w/README.md) | [`src/common/`](src/common), [`src/pico-w/`](src/pico-w) | [`examples/pico-w/`](examples/pico-w) |
 
-All boards use the same topics, messages and `config.json` format, so the broker, the gateway and the dashboard do not need to know which board is behind a device.
+All boards use the same topics, messages and `config.json` format, so the broker, the gateway and the dashboard do not need to know which board is behind a device. The exceptions are some requests for the whole device on the ESP8266: see [its guide](src/esp8266/README.md#protocol-version).
 
 ## Getting started
 
@@ -140,7 +140,7 @@ Response:
 }
 ```
 
-Use `"sensor": "node-01"` (the device name) to read **all** sensors at once.
+Use `"sensor": "node-01"` (the device name), or leave `sensor` out, to read **all** sensors at once. If one of them fails, the response carries the others, and `SENSOR_READ_ERROR` is published on `/ERR` for each one that failed (see [Requests for the whole device](https://github.com/WiserUFBA/soft-iot-tatu-spec/blob/main/PROTOCOL.md#requests-for-the-whole-device)).
 
 ### FLOW: periodic collection
 
@@ -208,6 +208,8 @@ Response every 30 s (only if changes occurred):
 }
 ```
 
+For the whole device, the initial response carries all the sensors, and each of the next ones only those that changed.
+
 Runs continuously until a STOP command is received. On a read error the sensor keeps its last value and `SENSOR_READ_ERROR` (`<sensor>: <error>`) is published on `/ERR` once, until the next good read.
 
 ### POST: actuator write
@@ -246,7 +248,7 @@ Published to `/ERR` when a request cannot be fulfilled:
 
 | Code | Cause |
 |---|---|
-| `SENSOR_NOT_FOUND` | Sensor name not in `config.json` |
+| `SENSOR_NOT_FOUND` | Sensor name not in `config.json`; POST without `sensor` or with the device name |
 | `INVALID_PARAMS` | Missing or invalid `time` fields; STOP without `sensor` |
 | `UNKNOWN_METHOD` | Unrecognised `method` value |
 | `STOP_NOT_FOUND` | STOP target task is not running |

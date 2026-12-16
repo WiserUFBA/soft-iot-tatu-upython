@@ -1,4 +1,4 @@
-# tatu.py: protocolo TATU v1.1 (WiserUFBA/soft-iot-tatu-spec) em MicroPython.
+# tatu.py: protocolo TATU v1.2 (WiserUFBA/soft-iot-tatu-spec) em MicroPython.
 #
 # Só o protocolo: pedidos, tarefas FLOW e EVENT, erros, presença e saúde. Não importa
 # machine nem network. O que depende da placa (Wi-Fi, watchdog, causa do reset) fica no

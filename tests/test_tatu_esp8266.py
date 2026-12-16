@@ -1,9 +1,11 @@
-"""Unit tests of GET and POST in src/esp8266/tatu.py, with fake MicroPython modules, a
-fake MQTT client and fake sensors. No network and no waiting:
+"""Unit tests of src/esp8266/tatu.py (GET, POST, and the tasks when a publish fails), with
+fake MicroPython modules, a fake MQTT client, a fake clock and fake sensors. No network
+and no waiting:
 
     python tests/test_tatu_esp8266.py
 
-The tasks (FLOW, EVENT), presence, health and reconnection are in test_default_flows.py.
+The other rules of the tasks, presence, health and reconnection are in
+test_default_flows.py.
 """
 import importlib.util
 import json
@@ -16,6 +18,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(os.path.dirname(HERE), "src", "esp8266", "tatu.py")
 DEV = "esp-test"
 RES, ERR = b"dev/esp-test/RES", b"dev/esp-test/ERR"
+
+
+class Clock:
+    ms = 0
 
 
 def fake_modules():
@@ -33,7 +39,7 @@ def fake_modules():
         "micropython": module("micropython", const=lambda x: x),
         "network": module("network"),
         "ujson": module("ujson", loads=json.loads, dumps=lambda o: json.dumps(o, ensure_ascii=False)),
-        "utime": module("utime", ticks_ms=lambda: 0, ticks_add=lambda a, b: a + b, ticks_diff=lambda a, b: a - b),
+        "utime": module("utime", ticks_ms=lambda: Clock.ms, ticks_add=lambda a, b: a + b, ticks_diff=lambda a, b: a - b),
     }
 
 
@@ -47,8 +53,9 @@ class Client:
         self.log.append((topic, json.loads(msg)))
 
 
-class GetAndPost(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self):
+        Clock.ms = 0
         sys.modules.update(fake_modules())
         self.v = {"temperatureSensor": 25.0, "flameSensor": 0}
         self.calls = []
@@ -83,6 +90,8 @@ class GetAndPost(unittest.TestCase):
         self.t.on_message(json.dumps(msg).encode())
         return self.c.log
 
+
+class GetAndPost(Base):
     def test_get_one_sensor(self):
         self.assertEqual(self.req(method="GET", sensor="temperatureSensor"), [(RES, {
             "header": {"method": "GET", "device": DEV, "sensor": "temperatureSensor"},
@@ -144,6 +153,89 @@ class GetAndPost(unittest.TestCase):
         self.v["temperatureSensor"] = OSError(110, "ETIMEDOUT")
         with self.assertRaises(OSError):  # the sensor fails and the error cannot be published
             self.req(method="GET", sensor="temperatureSensor")
+
+
+class PublishFailure(Base):
+    """The broker is out of reach from `down` to `up` (seconds). As in boot.py: the loop
+    runs every 200 ms, and after 3 errors in a row there is no client and no tick()."""
+
+    def run_s(self, until, down, up, script=()):
+        script, errors, out = dict(script), 0, []
+        while Clock.ms < until * 1000:
+            Clock.ms += 200
+            now = Clock.ms / 1000
+            for at in [x for x in script if x <= now]:
+                self.v.update(script.pop(at))
+            self.c.down = down <= now < up
+            if not self.c.down:
+                errors = 0
+            if errors >= 3:
+                continue
+            self.c.log = []
+            try:
+                self.t.tick()
+                errors = 0
+            except OSError:
+                errors += 1
+            out += [(now, m["payload"]["sensors"]) for topic, m in self.c.log if topic == RES]
+        return out
+
+    def test_flow_keeps_its_schedule(self):
+        self.req(method="FLOW", sensor="flameSensor", time={"collect": 5, "publish": 10})
+        out = self.run_s(62, 30, 33)
+        # fails at 30, tries again 5 s later, and the next ones are back on schedule
+        self.assertEqual([t for t, _ in out], [10, 20, 35, 40, 50, 60])
+        self.assertEqual([len(s[0]["flameSensor"]) for _, s in out], [2, 2, 3, 1, 2, 2])  # no sample is lost
+
+    def test_flow_keeps_the_samples_of_a_long_outage(self):
+        self.req(method="FLOW", sensor="flameSensor", time={"collect": 5, "publish": 10})
+        self.assertEqual([t for t, _ in self.run_s(82, 20, 54)], [10, 55, 60, 70, 80])
+
+    def test_windowed_event_keeps_its_schedule(self):
+        self.req(method="EVENT", sensor="flameSensor", time={"collect": 1, "publish": 10})
+        out = self.run_s(62, 30, 33, {i: {"flameSensor": i} for i in range(5, 62, 10)})
+        self.assertEqual(out, [(10, [{"flameSensor": [5]}]), (20, [{"flameSensor": [15]}]),
+                               (35, [{"flameSensor": [25, 35]}]), (50, [{"flameSensor": [45]}]), (60, [{"flameSensor": [55]}])])
+
+    def test_failed_publish_is_not_repeated_on_every_loop(self):
+        for time_cfg in ({"method": "FLOW", "time": {"collect": 1, "publish": 10}},
+                         {"method": "EVENT", "time": {"collect": 1, "publish": 10}},
+                         {"method": "EVENT", "time": {"collect": 1}}):
+            self.setUp()
+            self.req(sensor="flameSensor", **time_cfg)
+            in_a_row = worst = 0
+            while Clock.ms < 60000:
+                Clock.ms += 200
+                self.v["flameSensor"] = Clock.ms // 1000
+                self.c.down = 10000 <= Clock.ms < 40000  # only publish() fails: the connection is up
+                try:
+                    self.t.tick()
+                    in_a_row = 0
+                except OSError:
+                    in_a_row += 1
+                    worst = max(worst, in_a_row)
+            self.assertEqual(worst, 1, time_cfg)  # boot.py reconnects at 3
+
+    def test_event_change_lost_with_the_network_is_published_later(self):
+        self.req(method="EVENT", sensor="flameSensor", time={"collect": 1})
+        self.assertEqual(self.run_s(30, 2, 4.4, {2: {"flameSensor": 1}}), [(5, [{"flameSensor": [1]}])])
+
+    def test_event_initial_value_lost_with_the_network_is_published_later(self):
+        self.c.down = True
+        with self.assertRaises(OSError):
+            self.req(method="EVENT", sensor="flameSensor", time={"collect": 1})
+        self.assertEqual(self.run_s(10, 0, 3.4), [(4, [{"flameSensor": [0]}])])
+
+    def test_event_keeps_its_schedule(self):
+        self.req(method="EVENT", sensor="flameSensor", time={"collect": 10})
+        out = self.run_s(62, 30, 33, {i: {"flameSensor": i} for i in (5, 25, 45)})
+        self.assertEqual(out, [(10, [{"flameSensor": [5]}]), (40, [{"flameSensor": [25]}]), (50, [{"flameSensor": [45]}])])
+
+    def test_error_that_cannot_be_published_does_not_repeat_the_reads(self):
+        self.req(method="FLOW", sensor=DEV, time={"collect": 5, "publish": 10})
+        self.v["flameSensor"] = RuntimeError("x")  # read after temperatureSensor
+        out = self.run_s(10, 5, 6)
+        self.assertEqual(out[0][1][0], {"temperatureSensor": [25.0, 25.0]})
 
 
 if __name__ == "__main__":

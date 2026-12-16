@@ -2,7 +2,7 @@
 
 MicroPython implementation of the TATU protocol for microcontroller boards with WiFi.
 
-TATU is a lightweight IoT protocol built on top of MQTT that lets a gateway or broker send commands to embedded devices to read sensors (GET, FLOW, EVENT) and write actuators (POST), and stop ongoing operations (STOP). The canonical specification is in [soft-iot-tatu-spec](https://github.com/WiserUFBA/soft-iot-tatu-spec).
+TATU is a lightweight IoT protocol built on top of MQTT that lets a gateway or broker send commands to embedded devices to read sensors (GET, FLOW, EVENT) and write actuators (POST), and stop ongoing operations (STOP). The canonical specification is in [soft-iot-tatu-spec](https://github.com/WiserUFBA/soft-iot-tatu-spec), version 1.1.
 
 This page has what is the same on every board. How to flash, upload and operate each board is in its guide.
 
@@ -73,6 +73,8 @@ With the default config, the topics are:
 Some boards have extra fields: see their guides.
 
 ### Default flows
+
+Specified in [TATU v1.1, Default flows](https://github.com/WiserUFBA/soft-iot-tatu-spec/blob/main/PROTOCOL.md#default-flows).
 
 `defaultFlows` lists FLOW or EVENT requests that the device starts by itself after the first successful MQTT connection, without any external request. Each item is exactly a TATU request payload; an item without `sensor` covers the whole device (one task with all sensors, same as `"sensor": "<deviceName>"`).
 
@@ -251,6 +253,8 @@ Published to `/ERR` when a request cannot be fulfilled:
 | `SENSOR_READ_ERROR` | Exception while reading or writing the sensor |
 
 ## Presence and health
+
+Specified in TATU v1.1, [Presence](https://github.com/WiserUFBA/soft-iot-tatu-spec/blob/main/PROTOCOL.md#presence-heartbeat) and [Health](https://github.com/WiserUFBA/soft-iot-tatu-spec/blob/main/PROTOCOL.md#health-health).
 
 Same contract as the Raspberry Pi TATU (`soft-iot-tatu-python`) and the AI Box ([WiserUFBA/iot-infrastructure#49](https://github.com/WiserUFBA/iot-infrastructure/issues/49)).
 

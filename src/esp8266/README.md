@@ -9,6 +9,18 @@ MicroPython TATU for the ESP8266 (NodeMCU, WeMos D1 Mini; 2.4 GHz WiFi). The con
 | [`config.json`](config.json) | `config.json` | Device name, network, broker and sensors |
 | [`sensors.py`](sensors.py) or `examples/esp8266/sensors_*.py` | `sensors.py` | One function per sensor or actuator |
 
+## Protocol version
+
+This board follows [TATU v1.1](https://github.com/WiserUFBA/soft-iot-tatu-spec/blob/main/PROTOCOL.md#protocol-versioning). It does not follow these rules of v1.2, all of them in requests for the whole device (`sensor` with the device name, or absent):
+
+| Request | v1.2 | ESP8266 |
+|---|---|---|
+| EVENT | Each response carries only the sensors that changed | When one sensor changes, the response carries all of them, with `null` in a sensor that was never read |
+| GET with a failing sensor | The sensors that were read, and one error for each of the others | Only one error, without the sensor name |
+| GET, FLOW and EVENT with an actuator in `sensors` | `"actuator": true` leaves the actuator out | The key is ignored: the actuator function is called with no value, so it must accept that (`def ledActuator(value=None)`) |
+
+Requests for a sensor by its name follow the specification.
+
 ## Requirements
 
 ### Hardware

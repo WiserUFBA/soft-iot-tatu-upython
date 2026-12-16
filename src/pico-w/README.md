@@ -1,6 +1,6 @@
 # TATU on the Raspberry Pi Pico W
 
-MicroPython TATU for the Raspberry Pi Pico W (RP2040 + CYW43439, 2.4 GHz WiFi). Same protocol, topics and `config.json` format as the ESP8266 version, so the broker, the gateway and the dashboard need no change.
+MicroPython TATU for the Raspberry Pi Pico W (RP2040 + CYW43439, 2.4 GHz WiFi). The configuration fields, the protocol and the `HEARTBEAT` and `HEALTH` messages, common to all boards, are in the [main README](../../README.md).
 
 | File | Goes to the board as | What it does |
 |---|---|---|
@@ -9,8 +9,6 @@ MicroPython TATU for the Raspberry Pi Pico W (RP2040 + CYW43439, 2.4 GHz WiFi). 
 | [`main.py`](main.py) | `main.py` | The loop: connects, serves requests, reconnects |
 | [`config.json`](config.json) | `config.json` | Device name, network, broker, sensors and default flows |
 | `examples/pico-w/sensors_*.py` | `sensors.py` | One function per sensor or actuator |
-
-To port TATU to another board, write another `placa.py` with the same functions.
 
 ## Install
 
@@ -58,10 +56,9 @@ Same fields as in the [main README](../../README.md#configuration), plus:
 
 | Field | Description |
 |---|---|
-| `"actuator": true` in an item of `sensors` | The function only answers to its own name (GET, POST, FLOW, EVENT) and stays out of the requests for the whole device |
 | `country` | Optional, default `BR`. Regulatory domain of the radio: defines the channels it may use |
 
-POST only reaches names listed in `sensors`; any other name returns `SENSOR_NOT_FOUND`.
+Use `"actuator": true` in the actuators, so a GET or FLOW of the whole device does not call them. POST only reaches names listed in `sensors`; any other name returns `SENSOR_NOT_FOUND`.
 
 ## Differences from the ESP8266 version
 
@@ -69,7 +66,7 @@ POST only reaches names listed in `sensors`; any other name returns `SENSOR_NOT_
 - **EVENT of the whole device:** publishes only the sensors that changed.
 - **Reconnection:** any network error closes the connection and opens another at once, then with waits of 2, 4, 8, 16 and 30 s. Every read and write on the socket gives up after 5 s. With no byte from the broker for 75 s, not even the answer to a ping, the connection is considered dead. What was in a FLOW window goes out after the reconnection.
 - **WiFi:** after 3 failed attempts in a row the radio is turned off and on. The power saving mode of the radio is disabled.
-- **Access point choice:** same idea as on the [ESP8266](../../README.md#access-point-choice). If the network shows its name, only those access points are tried; otherwise, the hidden ones. The `hidden` field of the scan is not used: on the CYW43 it is not 0 even for networks with a name.
+- **Access point choice:** same idea as on the [ESP8266](../esp8266/README.md#access-point-choice). If the network shows its name, only those access points are tried; otherwise, the hidden ones. The `hidden` field of the scan is not used: on the CYW43 it is not 0 even for networks with a name.
 
 ## Watchdog
 
@@ -84,7 +81,7 @@ Ctrl-C stops TATU and turns both layers off, so the REPL and `mpremote cp` work 
 
 ## Health
 
-`HEALTH` has the [fields of the ESP8266](../../README.md#presence-and-health), plus `temp`, the temperature of the chip in °C. `reset` uses the ESP8266 codes, so whoever reads it does not need to know the board:
+`HEALTH` has all the fields of the [main README](../../README.md#presence-and-health). `temp` comes from the internal sensor of the RP2040, which is not calibrated. `reset` is one of these:
 
 | `reset` | `watchdog` | What happened |
 |---|---|---|

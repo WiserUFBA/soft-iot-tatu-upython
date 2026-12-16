@@ -8,7 +8,7 @@
 # OSError que chega ao main.py é sempre de rede. A distinção importa porque vários
 # drivers (DHT22, I2C) também levantam OSError.
 #
-# O ESP8266 não usa este arquivo: tem o próprio tatu.py, em src/tatu.
+# O ESP8266 não usa este arquivo: tem o próprio tatu.py, em src/esp8266.
 import json
 import time
 

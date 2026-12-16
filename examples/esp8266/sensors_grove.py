@@ -1,7 +1,7 @@
 # sensors.py — ESP8266 + Grove Shield (WeMos D1 Mini)
 #
 # Copy this file to sensors.py on the device root before uploading boot.py:
-#   mpremote connect <PORT> cp examples/sensors_esp8266_grove.py :sensors.py
+#   mpremote connect <PORT> cp examples/esp8266/sensors_grove.py :sensors.py
 #
 # Wiring (WeMos D1 Mini pin → Grove Shield port → sensor):
 #   D4 (GPIO2)  → Grove Digital → DHT22   (temperatureSensor, humiditySensor)

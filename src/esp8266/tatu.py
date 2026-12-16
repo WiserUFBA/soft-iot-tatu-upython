@@ -7,7 +7,7 @@ _tasks = {}
 _defaults_started = False
 
 _MAX_BUF = 30    # amostras por sensor por buffer de FLOW/EVENT janela
-_RETRY_MS = 5000  # atraso antes de nova tentativa após falha de publish
+_RETRY_MS = 5000  # espera antes de tentar de novo um envio que falhou
 _NO_VALUE = object()  # leitura com erro: a amostra é descartada
 
 
@@ -114,8 +114,7 @@ def _new_metrics(now):
         'last_publish': 0,
         'samples': 0,
         'dropped': 0,
-        'errors': 0,
-        'total_errors': 0,
+        'due': None,   # prazo original do envio que falhou e espera nova tentativa
         'failed': [],  # sensores com erro de leitura já avisado no ERR
     }
 
@@ -240,6 +239,7 @@ def _do_start(msg):
                 payload = {'sensors': [{k: [v]} for k, v in initial.items()]}
                 _pub(topic, {'header': header, 'payload': payload})
             except OSError:
+                task['last'] = {}  # sai na próxima coleta, como mudança
                 raise
             except Exception:
                 pass
@@ -260,8 +260,29 @@ def _do_start(msg):
             _pub_err('SENSOR_READ_ERROR', str(e))
 
 
+def _pub_window(task, now, topic, header):
+    # Um envio que falha espera _RETRY_MS: repetido a cada volta do laço, somaria os 3
+    # erros seguidos que fazem o boot.py reconectar. A janela fica guardada, e o prazo
+    # seguinte sai do original, então a espera não muda o ritmo.
+    if task['due'] is None:
+        task['due'] = task['next_publish']
+    fase(b'/pub')
+    try:
+        _pub(topic, {'header': header, 'payload': {'sensors': [{k: list(v)} for k, v in task['buf'].items()]}})
+    except OSError:
+        task['next_publish'] = utime.ticks_add(now, _RETRY_MS)
+        raise
+    task['last_publish'] = now
+    task['next_publish'] = _advance_deadline(task['due'], task['publish_ms'], now)
+    task['due'] = None
+    for name in task['buf']:
+        task['buf'][name] = []
+
+
 def _tick_flow(task, now, device, topic):
+    # O prazo avança antes de ler: um erro no meio da coleta não repete as leituras.
     if utime.ticks_diff(now, task['next_collect']) >= 0:
+        task['next_collect'] = _advance_deadline(task['next_collect'], task['collect_ms'], now)
         for s in task['sl']:
             val = _sample(task, s['name'])
             if val is _NO_VALUE:
@@ -273,32 +294,20 @@ def _tick_flow(task, now, device, topic):
             else:
                 task['dropped'] += 1
         task['last_collect'] = now
-        task['next_collect'] = _advance_deadline(task['next_collect'], task['collect_ms'], now)
 
     if utime.ticks_diff(now, task['next_publish']) >= 0:
         header = {
             'method': 'FLOW', 'device': device, 'sensor': task['sensor'],
             'time': {'collect': task['collect_ms'] // 1000, 'publish': task['publish_ms'] // 1000},
         }
-        payload = {'sensors': [{k: list(v)} for k, v in task['buf'].items()]}
-        fase(b'/pub')
-        try:
-            _pub(topic, {'header': header, 'payload': payload})
-        except OSError:
-            task['errors'] += 1
-            task['total_errors'] += 1
-            task['next_publish'] = utime.ticks_add(now, _RETRY_MS)
-            raise
-        task['last_publish'] = now
-        task['errors'] = 0
-        task['next_publish'] = _advance_deadline(task['next_publish'], task['publish_ms'], now)
-        for name in task['buf']:
-            task['buf'][name] = []
+        _pub_window(task, now, topic, header)
         task['failed'] = []
 
 
 def _tick_event(task, now, device, topic):
+    # O prazo avança antes de ler, como no FLOW.
     if utime.ticks_diff(now, task['next_collect']) >= 0:
+        task['next_collect'] = _advance_deadline(task['next_collect'], task['collect_ms'], now)
         new_vals = {}
         changed = False
         for s in task['sl']:
@@ -314,7 +323,6 @@ def _tick_event(task, now, device, topic):
                 changed = True
 
         if changed:
-            task['last'] = new_vals
             task['samples'] += 1
             if task['publish_ms'] == 0:
                 # modo imediato: publica na mudança
@@ -324,15 +332,8 @@ def _tick_event(task, now, device, topic):
                 }
                 payload = {'sensors': [{k: [v]} for k, v in new_vals.items()]}
                 fase(b'/pub')
-                try:
-                    _pub(topic, {'header': header, 'payload': payload})
-                except OSError:
-                    task['errors'] += 1
-                    task['total_errors'] += 1
-                    task['next_collect'] = utime.ticks_add(now, _RETRY_MS)
-                    raise
+                _pub(topic, {'header': header, 'payload': payload})
                 task['last_publish'] = now
-                task['errors'] = 0
             else:
                 # modo janela: bufferiza só os que mudaram
                 for k, v in new_vals.items():
@@ -341,9 +342,10 @@ def _tick_event(task, now, device, topic):
                         buf.append(v)
                     else:
                         task['dropped'] += 1
+            # Só depois do envio: com OSError, a próxima coleta ainda vê a mudança.
+            task['last'] = new_vals
 
         task['last_collect'] = now
-        task['next_collect'] = _advance_deadline(task['next_collect'], task['collect_ms'], now)
 
     if task['publish_ms'] > 0 and utime.ticks_diff(now, task['next_publish']) >= 0:
         has_data = any(task['buf'][s['name']] for s in task['sl'])
@@ -352,20 +354,9 @@ def _tick_event(task, now, device, topic):
                 'method': 'EVENT', 'device': device, 'sensor': task['sensor'],
                 'time': {'collect': task['collect_ms'] // 1000, 'publish': task['publish_ms'] // 1000},
             }
-            payload = {'sensors': [{k: list(v)} for k, v in task['buf'].items()]}
-            fase(b'/pub')
-            try:
-                _pub(topic, {'header': header, 'payload': payload})
-            except OSError:
-                task['errors'] += 1
-                task['total_errors'] += 1
-                task['next_publish'] = utime.ticks_add(now, _RETRY_MS)
-                raise
-            task['last_publish'] = now
-            task['errors'] = 0
-            for name in task['buf']:
-                task['buf'][name] = []
-        task['next_publish'] = _advance_deadline(task['next_publish'], task['publish_ms'], now)
+            _pub_window(task, now, topic, header)
+        else:
+            task['next_publish'] = _advance_deadline(task['next_publish'], task['publish_ms'], now)
 
 
 def tick():

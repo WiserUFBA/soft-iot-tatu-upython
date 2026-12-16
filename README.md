@@ -166,6 +166,8 @@ Response (published every `publish` seconds):
 
 Runs continuously until a STOP command is received. A read error does not end the task: the sample is left out of the batch (an empty list if every read of that sensor failed) and `SENSOR_READ_ERROR`, with the message `<sensor>: <error>`, is published on `/ERR` once per sensor per batch.
 
+FLOW and EVENT in windowed mode keep at most 30 samples per sensor per window; the ones collected beyond that are dropped ([buffer limits](https://github.com/WiserUFBA/soft-iot-tatu-spec/blob/main/PROTOCOL.md#buffer-limits)). To receive them all, keep `publish` at or below 30 times `collect`.
+
 ### EVENT: change detection
 
 Polls the sensor every `collect` seconds and publishes when the value changes. The current value is published immediately on creation as a reference baseline.

@@ -1,7 +1,7 @@
 # sensors.py: ESP8266 (NodeMCU) + Grove Base Shield for NodeMCU + MLX90614
 #
 # Gravação no nó:
-#   mpremote connect <PORTA> cp examples/sensors_esp8266_mlx90614.py :sensors.py
+#   mpremote connect <PORTA> cp examples/esp8266/sensors_mlx90614.py :sensors.py
 #
 # Ligação: conector I2C do shield, D1 = GPIO5 (SCL) e D2 = GPIO4 (SDA), endereço 0x5A
 #   objectTemperatureSensor   temperatura da superfície apontada, °C (registrador 0x07)

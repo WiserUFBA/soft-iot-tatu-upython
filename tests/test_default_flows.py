@@ -1,4 +1,4 @@
-"""Simulated test of defaultFlows: runs the real src/tatu/boot.py and tatu.py on
+"""Simulated test of defaultFlows: runs the real src/esp8266/boot.py and tatu.py on
 CPython (tests/esp_runner.py) against a minimal local MQTT broker, with fake
 sensors. It does not replace the test on a NodeMCU.
 
@@ -20,7 +20,7 @@ import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TATU_DIR = os.path.join(os.path.dirname(HERE), "src", "tatu")
+TATU_DIR = os.path.join(os.path.dirname(HERE), "src", "esp8266")
 sys.path.insert(0, HERE)
 from mini_broker import MiniBroker  # noqa: E402
 

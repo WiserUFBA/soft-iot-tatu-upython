@@ -6,7 +6,7 @@ TATU is a lightweight IoT protocol built on top of MQTT that lets a gateway or b
 
 | Board | Code | Guide |
 |---|---|---|
-| ESP8266 | `src/tatu/`, `examples/sensors_*.py` | this README |
+| ESP8266 | `src/esp8266/`, `examples/esp8266/` | this README |
 | Raspberry Pi Pico W | `src/common/`, `src/pico-w/`, `examples/pico-w/` | [src/pico-w/README.md](src/pico-w/README.md) |
 
 This implementation uses a **polling/tasks loop** — no threads, no uasyncio. `boot.py` drives a single tight loop calling `client.check_msg()` and `tatu.tick()` every 200 ms; `tatu.py` manages all active tasks using timestamps and a dict, with no blocking calls.
@@ -51,20 +51,20 @@ esptool --chip esp8266 --flash-mode dout --flash-size 4MB write_flash 0 ESP8266_
 
 ### 2. Configure the device
 
-Edit `src/tatu/config.json` with your network and broker settings (see [Configuration](#configuration)).
+Edit `src/esp8266/config.json` with your network and broker settings (see [Configuration](#configuration)).
 
 ### 3. Implement your sensors
 
-Copy the appropriate example from `examples/` to `sensors.py` (see [Sensor examples](#sensor-examples)), or edit `src/tatu/sensors.py` directly.
+Copy the appropriate example from `examples/` to `sensors.py` (see [Sensor examples](#sensor-examples)), or edit `src/esp8266/sensors.py` directly.
 
 ### 4. Upload the files
 
 ```bash
-python -m mpy_cross src/tatu/tatu.py   # writes src/tatu/tatu.mpy
-mpremote connect /dev/ttyUSB0 cp examples/sensors_esp8266_grove.py :sensors.py
-mpremote connect /dev/ttyUSB0 cp src/tatu/config.json :config.json
-mpremote connect /dev/ttyUSB0 cp src/tatu/tatu.mpy :tatu.mpy
-mpremote connect /dev/ttyUSB0 cp src/tatu/boot.py :boot.py
+python -m mpy_cross src/esp8266/tatu.py   # writes src/esp8266/tatu.mpy
+mpremote connect /dev/ttyUSB0 cp examples/esp8266/sensors_grove.py :sensors.py
+mpremote connect /dev/ttyUSB0 cp src/esp8266/config.json :config.json
+mpremote connect /dev/ttyUSB0 cp src/esp8266/tatu.mpy :tatu.mpy
+mpremote connect /dev/ttyUSB0 cp src/esp8266/boot.py :boot.py
 ```
 
 On Windows, replace `/dev/ttyUSB0` with the COM port (e.g. `COM3`).
@@ -177,21 +177,21 @@ def ledActuator(value=None):
 
 | File | Hardware | TATU variables | Notes |
 |------|----------|----------------|-------|
-| [`src/tatu/sensors.py`](src/tatu/sensors.py) | Any ESP8266 | DHT22 on GPIO12 (D6) → `temperatureSensor`, `humiditySensor` | Default — float values; cache expires after 30 s without a valid read |
-| [`examples/sensors_dht22.py`](examples/sensors_dht22.py) | Any ESP8266 | DHT22 on GPIO15 → `temperatureSensor`, `humiditySensor` | Float values, higher precision |
-| [`examples/sensors_esp8266_grove.py`](examples/sensors_esp8266_grove.py) | ESP8266 + Grove Shield (WeMos D1 Mini) | DHT22 on D4/GPIO2 → `temperatureSensor`, `humiditySensor`; Light on A0 → `lightSensor` | Ready for Grove Shield |
-| [`examples/sensors_esp8266_ultrassonico.py`](examples/sensors_esp8266_ultrassonico.py) | NodeMCU + Grove Base Shield for NodeMCU | Ultrasonic Ranger on D5/GPIO14 → `ultrasonicSensor` | cm, -1.0 without echo |
-| [`examples/sensors_esp8266_mlx90614.py`](examples/sensors_esp8266_mlx90614.py) | NodeMCU + Grove Base Shield for NodeMCU | MLX90614 on I2C (D1/D2, 0x5A) → `objectTemperatureSensor`, `ambientTemperatureSensor` | °C, PEC checked, one retry |
-| [`examples/sensors_esp8266_temperatura.py`](examples/sensors_esp8266_temperatura.py) | NodeMCU + Grove Base Shield for NodeMCU | Temperature Sensor v1.2 on A0 → `temperatureSensor` | °C, `temperatureOffset` from `config.json` |
+| [`src/esp8266/sensors.py`](src/esp8266/sensors.py) | Any ESP8266 | DHT22 on GPIO12 (D6) → `temperatureSensor`, `humiditySensor` | Default — float values; cache expires after 30 s without a valid read |
+| [`examples/esp8266/sensors_dht22.py`](examples/esp8266/sensors_dht22.py) | Any ESP8266 | DHT22 on GPIO15 → `temperatureSensor`, `humiditySensor` | Float values, higher precision |
+| [`examples/esp8266/sensors_grove.py`](examples/esp8266/sensors_grove.py) | ESP8266 + Grove Shield (WeMos D1 Mini) | DHT22 on D4/GPIO2 → `temperatureSensor`, `humiditySensor`; Light on A0 → `lightSensor` | Ready for Grove Shield |
+| [`examples/esp8266/sensors_ultrassonico.py`](examples/esp8266/sensors_ultrassonico.py) | NodeMCU + Grove Base Shield for NodeMCU | Ultrasonic Ranger on D5/GPIO14 → `ultrasonicSensor` | cm, -1.0 without echo |
+| [`examples/esp8266/sensors_mlx90614.py`](examples/esp8266/sensors_mlx90614.py) | NodeMCU + Grove Base Shield for NodeMCU | MLX90614 on I2C (D1/D2, 0x5A) → `objectTemperatureSensor`, `ambientTemperatureSensor` | °C, PEC checked, one retry |
+| [`examples/esp8266/sensors_temperatura.py`](examples/esp8266/sensors_temperatura.py) | NodeMCU + Grove Base Shield for NodeMCU | Temperature Sensor v1.2 on A0 → `temperatureSensor` | °C, `temperatureOffset` from `config.json` |
 
 To use an example, copy it to the device as `sensors.py`:
 
 ```bash
 # ESP8266 + Grove Shield (WeMos D1 Mini)
-mpremote connect /dev/ttyUSB0 cp examples/sensors_esp8266_grove.py :sensors.py
+mpremote connect /dev/ttyUSB0 cp examples/esp8266/sensors_grove.py :sensors.py
 
 # Generic DHT22 (GPIO15)
-mpremote connect /dev/ttyUSB0 cp examples/sensors_dht22.py :sensors.py
+mpremote connect /dev/ttyUSB0 cp examples/esp8266/sensors_dht22.py :sensors.py
 ```
 
 **DHT11 vs DHT22:**
@@ -447,10 +447,10 @@ import tatu; tatu.parar_watchdog()
 ### Installing files with ampy (alternative to mpremote)
 
 ```bash
-ampy --port /dev/ttyUSB0 put examples/sensors_esp8266_grove.py /sensors.py
-ampy --port /dev/ttyUSB0 put src/tatu/config.json /config.json
-ampy --port /dev/ttyUSB0 put src/tatu/tatu.mpy /tatu.mpy
-ampy --port /dev/ttyUSB0 put src/tatu/boot.py /boot.py
+ampy --port /dev/ttyUSB0 put examples/esp8266/sensors_grove.py /sensors.py
+ampy --port /dev/ttyUSB0 put src/esp8266/config.json /config.json
+ampy --port /dev/ttyUSB0 put src/esp8266/tatu.mpy /tatu.mpy
+ampy --port /dev/ttyUSB0 put src/esp8266/boot.py /boot.py
 ```
 
 ---

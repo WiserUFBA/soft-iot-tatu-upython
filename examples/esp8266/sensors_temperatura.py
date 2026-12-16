@@ -1,7 +1,7 @@
 # sensors.py: ESP8266 (NodeMCU) + Grove Base Shield for NodeMCU + Grove Temperature Sensor v1.2
 #
 # Gravação no nó:
-#   mpremote connect <PORTA> cp examples/sensors_esp8266_temperatura.py :sensors.py
+#   mpremote connect <PORTA> cp examples/esp8266/sensors_temperatura.py :sensors.py
 #
 # Ligação: conector A0 do shield (único ADC do ESP8266) -> Temperature Sensor v1.2
 #   temperatureSensor  °C

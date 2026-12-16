@@ -1,7 +1,7 @@
 # sensors.py: ESP8266 (NodeMCU) + Grove Base Shield for NodeMCU + Grove Ultrasonic Ranger
 #
 # Gravação no nó:
-#   mpremote connect <PORTA> cp examples/sensors_esp8266_ultrassonico.py :sensors.py
+#   mpremote connect <PORTA> cp examples/esp8266/sensors_ultrassonico.py :sensors.py
 #
 # Ligação: conector D5 do shield = GPIO14 -> Ultrasonic Ranger (ultrasonicSensor)
 # Não ligar sensor nos conectores D3 e D8 (pinos de boot do ESP8266).

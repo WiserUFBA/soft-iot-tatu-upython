@@ -220,11 +220,18 @@ def _post(sensor, msg):
         _res('POST', sensor, {'value': r}, value=r)
 
 
+def _segundos(v):
+    # Segundos inteiros. 5.0 vale 5; fração, texto e true são erro, sem cortar.
+    if type(v) not in (int, float) or v != int(v):
+        raise ValueError
+    return int(v)
+
+
 def _iniciar(method, sensor, nomes, msg):
     try:
         t = msg.get('time', {})
-        collect = int(t.get('collect', 1))
-        publish = int(t.get('publish', collect if method == 'FLOW' else 0))
+        collect = _segundos(t.get('collect', 1))
+        publish = _segundos(t.get('publish', collect if method == 'FLOW' else 0))
     except Exception:
         return _err('INVALID_PARAMS', 'Invalid time parameters')
     ok = 0 < collect <= _MAX_S and publish <= _MAX_S

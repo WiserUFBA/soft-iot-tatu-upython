@@ -103,8 +103,20 @@ def _advance_deadline(deadline, period, now):
     return utime.ticks_add(deadline, skip)
 
 
+# Maior collect e publish, em ms: 500.000 s (5,8 dias). O ticks_add dá OverflowError
+# a partir de 2**29 ms (6,2 dias).
+_MAX_MS = const(500000000)
+
+
+def _periodo_ms(v):
+    # Segundos inteiros, em ms. 5.0 vale 5; fração, texto e true são erro, sem cortar.
+    if type(v) not in (int, float) or v != int(v):
+        raise ValueError
+    return int(v) * 1000
+
+
 def _validate_periods(collect_ms, publish_ms):
-    return collect_ms > 0 and publish_ms >= collect_ms
+    return 0 < collect_ms <= publish_ms <= _MAX_MS
 
 
 def _new_metrics(now):
@@ -177,8 +189,8 @@ def _do_start(msg):
             return
         time_cfg = msg.get('time', {})
         try:
-            collect_ms = int(time_cfg.get('collect', 1)) * 1000
-            publish_ms = int(time_cfg.get('publish', time_cfg.get('collect', 1))) * 1000
+            collect_ms = _periodo_ms(time_cfg.get('collect', 1))
+            publish_ms = _periodo_ms(time_cfg.get('publish', time_cfg.get('collect', 1)))
         except Exception:
             _pub_err('INVALID_PARAMS', 'Invalid time parameters')
             return
@@ -202,16 +214,14 @@ def _do_start(msg):
             return
         time_cfg = msg.get('time', {})
         try:
-            collect_ms = int(time_cfg.get('collect', 1)) * 1000
-            publish_ms = int(time_cfg.get('publish', 0)) * 1000
+            collect_ms = _periodo_ms(time_cfg.get('collect', 1))
+            publish_ms = _periodo_ms(time_cfg.get('publish', 0))
         except Exception:
             _pub_err('INVALID_PARAMS', 'Invalid time parameters')
             return
-        if collect_ms <= 0:
-            _pub_err('INVALID_PARAMS', 'collect must be > 0')
-            return
-        if publish_ms > 0 and publish_ms < collect_ms:
-            _pub_err('INVALID_PARAMS', 'publish must be >= collect')
+        # publish 0: modo imediato
+        if not _validate_periods(collect_ms, publish_ms or collect_ms):
+            _pub_err('INVALID_PARAMS', 'collect=' + str(collect_ms // 1000) + ' publish=' + str(publish_ms // 1000))
             return
         task = _new_metrics(now)
         last = {}

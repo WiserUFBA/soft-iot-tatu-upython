@@ -100,6 +100,24 @@ class Base(unittest.TestCase):
             self.t.tick()
 
 
+# `time` of FLOW and EVENT: whole seconds. 5.0 is 5; nothing is truncated or converted.
+REFUSED = [
+    ("FLOW", {"collect": 1.9, "publish": 5}), ("FLOW", {"collect": 2, "publish": 5.9}),
+    ("FLOW", {"collect": "2", "publish": 5}), ("FLOW", {"collect": 2, "publish": "5"}),
+    ("FLOW", {"collect": True, "publish": 5}), ("FLOW", {"collect": None}),
+    ("FLOW", {"collect": [2]}), ("FLOW", {"collect": float("inf")}), ("FLOW", {"collect": float("nan")}),
+    ("FLOW", {"collect": 0}), ("FLOW", {"collect": -1, "publish": 5}), ("FLOW", {"collect": 5, "publish": 2}),
+    ("EVENT", {"collect": 1.5}), ("EVENT", {"collect": 1, "publish": 0.5}), ("EVENT", {"collect": 1, "publish": False}),
+    ("EVENT", {"collect": 1, "publish": -1}), ("EVENT", {"collect": 5, "publish": 2}), ("EVENT", {"collect": 0}),
+    ("FLOW", {"collect": 60, "publish": 500001}), ("EVENT", {"collect": 60, "publish": 604800}),
+]
+ACCEPTED = [  # request, (collect, publish)
+    ("FLOW", {}, (1, 1)), ("FLOW", {"collect": 5}, (5, 5)), ("FLOW", {"collect": 5.0, "publish": 10.0}, (5, 10)),
+    ("EVENT", {}, (1, 0)), ("EVENT", {"collect": 2, "publish": 0}, (2, 0)), ("EVENT", {"collect": 2.0, "publish": 4}, (2, 4)),
+    ("FLOW", {"collect": 60, "publish": 500000}, (60, 500000)),
+]
+
+
 class Requests(Base):
     def test_get_one_sensor(self):
         self.req(method="GET", sensor="temperatureSensor")
@@ -180,6 +198,21 @@ class Requests(Base):
                 got = self.c.take()
                 self.assertEqual([e.get("code") for e in got], [code])
         self.assertEqual(self.t._tasks, {})
+
+    def test_times_refused(self):
+        for method, time_cfg in REFUSED:
+            with self.subTest(method=method, time=time_cfg):
+                self.req(method=method, sensor="temperatureSensor", time=time_cfg)
+                self.assertEqual([e.get("code") for e in self.c.take()], ["INVALID_PARAMS"])
+                self.assertEqual(self.t._tasks, {})
+
+    def test_times_accepted(self):
+        for method, time_cfg, periods in ACCEPTED:
+            with self.subTest(method=method, time=time_cfg):
+                self.t._tasks.clear()
+                self.req(method=method, sensor="temperatureSensor", time=time_cfg)
+                task, = self.t._tasks.values()
+                self.assertEqual((task.collect_ms // 1000, task.publish_ms // 1000), periods)
 
     def test_garbage_is_ignored(self):
         for raw in (b"", b"{", b"5", b"[]", b"null", b'"GET"', b"{}", b'{"method": ""}', b'{"sensor": "x"}'):

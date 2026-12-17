@@ -19,6 +19,31 @@ SRC = os.path.join(os.path.dirname(HERE), "src", "esp8266", "tatu.py")
 DEV = "esp-test"
 RES, ERR = b"dev/esp-test/RES", b"dev/esp-test/ERR"
 
+# `time` of FLOW and EVENT: whole seconds. 5.0 is 5; nothing is truncated or converted.
+REFUSED = [
+    ("FLOW", {"collect": 1.9, "publish": 5}), ("FLOW", {"collect": 2, "publish": 5.9}),
+    ("FLOW", {"collect": "2", "publish": 5}), ("FLOW", {"collect": 2, "publish": "5"}),
+    ("FLOW", {"collect": True, "publish": 5}), ("FLOW", {"collect": None}),
+    ("FLOW", {"collect": [2]}), ("FLOW", {"collect": float("inf")}), ("FLOW", {"collect": float("nan")}),
+    ("FLOW", {"collect": 0}), ("FLOW", {"collect": -1, "publish": 5}), ("FLOW", {"collect": 5, "publish": 2}),
+    ("EVENT", {"collect": 1.5}), ("EVENT", {"collect": 1, "publish": 0.5}), ("EVENT", {"collect": 1, "publish": False}),
+    ("EVENT", {"collect": 1, "publish": -1}), ("EVENT", {"collect": 5, "publish": 2}), ("EVENT", {"collect": 0}),
+    ("FLOW", {"collect": 60, "publish": 500001}), ("FLOW", {"collect": 604800}), ("FLOW", {"collect": 10 ** 12}),
+    ("EVENT", {"collect": 500001}), ("EVENT", {"collect": 60, "publish": 604800}),
+]
+ACCEPTED = [  # request, (collect, publish)
+    ("FLOW", {}, (1, 1)), ("FLOW", {"collect": 5}, (5, 5)), ("FLOW", {"collect": 5.0, "publish": 10.0}, (5, 10)),
+    ("EVENT", {}, (1, 0)), ("EVENT", {"collect": 2, "publish": 0}, (2, 0)), ("EVENT", {"collect": 2.0, "publish": 4}, (2, 4)),
+    ("FLOW", {"collect": 60, "publish": 500000}, (60, 500000)), ("EVENT", {"collect": 500000}, (500000, 0)),
+]
+
+
+def ticks_add(ticks, delta):
+    """As in MicroPython: half the period of the clock (2**29 ms, 6.2 days) is an error."""
+    if abs(delta) >= 2 ** 29:
+        raise OverflowError("ticks interval overflow")
+    return ticks + delta
+
 
 class Clock:
     ms = 0
@@ -39,7 +64,7 @@ def fake_modules():
         "micropython": module("micropython", const=lambda x: x),
         "network": module("network"),
         "ujson": module("ujson", loads=json.loads, dumps=lambda o: json.dumps(o, ensure_ascii=False)),
-        "utime": module("utime", ticks_ms=lambda: Clock.ms, ticks_add=lambda a, b: a + b, ticks_diff=lambda a, b: a - b),
+        "utime": module("utime", ticks_ms=lambda: Clock.ms, ticks_add=ticks_add, ticks_diff=lambda a, b: a - b),
     }
 
 
@@ -236,6 +261,39 @@ class PublishFailure(Base):
         self.v["flameSensor"] = RuntimeError("x")  # read after temperatureSensor
         out = self.run_s(10, 5, 6)
         self.assertEqual(out[0][1][0], {"temperatureSensor": [25.0, 25.0]})
+
+
+class Times(Base):
+    def periods(self):
+        return [(x["collect_ms"] // 1000, x["publish_ms"] // 1000) for x in self.t._tasks.values()]
+
+    def test_refused(self):
+        for method, time_cfg in REFUSED:
+            with self.subTest(method=method, time=time_cfg):
+                log = self.req(method=method, sensor="temperatureSensor", time=time_cfg)
+                self.assertEqual([(topic, m.get("code")) for topic, m in log], [(ERR, "INVALID_PARAMS")])
+                self.assertEqual(self.t._tasks, {})
+
+    def test_accepted(self):
+        for method, time_cfg, periods in ACCEPTED:
+            with self.subTest(method=method, time=time_cfg):
+                self.t._tasks.clear()
+                self.req(method=method, sensor="temperatureSensor", time=time_cfg)
+                self.assertEqual(self.periods(), [periods])
+
+    def test_refused_request_keeps_the_task_that_is_running(self):
+        self.req(method="FLOW", sensor="temperatureSensor", time={"collect": 5, "publish": 10})
+        self.req(method="FLOW", sensor="temperatureSensor", time={"collect": 60, "publish": 604800})
+        self.assertEqual(self.periods(), [(5, 10)])
+
+    def test_default_flow_beyond_the_maximum_does_not_stop_the_others(self):
+        self.t._data["defaultFlows"] = [
+            {"method": "FLOW", "sensor": "flameSensor", "time": {"collect": 60, "publish": 604800}},
+            {"method": "FLOW", "sensor": "temperatureSensor", "time": {"collect": 5, "publish": 10}}]
+        self.c.log = []
+        self.t.start_default_flows()
+        self.assertEqual([m.get("code") for _, m in self.c.log], ["INVALID_PARAMS"])
+        self.assertEqual(self.periods(), [(5, 10)])
 
 
 if __name__ == "__main__":

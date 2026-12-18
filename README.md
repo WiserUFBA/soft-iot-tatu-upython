@@ -12,6 +12,7 @@ This page has what is the same on every board. How to flash, upload and operate 
 |---|---|---|---|---|
 | ESP8266 (NodeMCU, WeMos D1 Mini) | 1.1 | [src/esp8266/README.md](src/esp8266/README.md) | [`src/esp8266/`](src/esp8266) | [`examples/esp8266/`](examples/esp8266) |
 | Raspberry Pi Pico W | 1.2 | [src/pico-w/README.md](src/pico-w/README.md) | [`src/common/`](src/common), [`src/pico-w/`](src/pico-w) | [`examples/pico-w/`](examples/pico-w) |
+| Seeed Studio XIAO ESP32-S3 Plus, with the Grove Base for XIAO (not tested on the board yet) | 1.2 | [src/xiao-esp32s3/README.md](src/xiao-esp32s3/README.md) | [`src/common/`](src/common), [`src/xiao-esp32s3/`](src/xiao-esp32s3) | [`examples/xiao-esp32s3/`](examples/xiao-esp32s3) |
 
 All boards use the same topics, messages and `config.json` format, so the broker, the gateway and the dashboard do not need to know which board is behind a device. The exceptions are some requests for the whole device on the ESP8266: see [its guide](src/esp8266/README.md#protocol-version).
 
@@ -23,7 +24,7 @@ All boards use the same topics, messages and `config.json` format, so the broker
 4. Choose a sensor file from `examples/<board>/`, or write one (see [Adding sensors](#adding-sensors)).
 5. Upload the files in the order given in the guide and reset the board.
 
-You need a WiFi network in the band of the board (2.4 GHz on both boards above), an MQTT broker the board can reach (e.g. Mosquitto), and Python 3 with [`mpremote`](https://docs.micropython.org/en/latest/reference/mpremote.html) on the PC.
+You need a WiFi network in the band of the board (2.4 GHz on all the boards above), an MQTT broker the board can reach (e.g. Mosquitto), and Python 3 with [`mpremote`](https://docs.micropython.org/en/latest/reference/mpremote.html) on the PC.
 
 ## Configuration
 
@@ -49,7 +50,7 @@ You need a WiFi network in the band of the board (2.4 GHz on both boards above),
 
 | Field | Description |
 |-------|-------------|
-| `deviceName` | Unique identifier for the device. Used in MQTT topics. Convention: board prefix and label ID, in lower case (`esp8266-n01`, `pico-w01`). |
+| `deviceName` | Unique identifier for the device. Used in MQTT topics. Convention: board prefix and label ID, in lower case (`esp8266-n01`, `pico-w01`, `xiao-x01`). |
 | `ssid` / `ssidPassword` | WiFi credentials. Hidden SSIDs are supported. |
 | `mqttBroker` | IP address or hostname of the MQTT broker. |
 | `mqttPort` | MQTT broker port. Default: `1883`. |
@@ -319,6 +320,7 @@ curl -o umqtt_simple.py https://raw.githubusercontent.com/micropython/micropytho
 python tests/test_tatu_common.py                    # src/common/tatu.py, with a fake clock
 python tests/test_tatu_esp8266.py                   # src/esp8266/tatu.py, GET and POST
 python tests/test_pico_w.py umqtt_simple.py         # Pico W, about 2 min
+python tests/test_xiao_esp32s3.py umqtt_simple.py   # XIAO ESP32-S3, about 2 min
 python tests/test_default_flows.py umqtt_simple.py  # ESP8266, about 2 min
 ```
 

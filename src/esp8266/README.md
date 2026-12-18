@@ -52,6 +52,14 @@ esptool --chip esp8266 --flash-mode dout --flash-size 4MB write_flash 0 ESP8266_
 
 > **Note:** on many ESP8266 modules, `dio` causes a crash loop on boot, and `dout` works. The [profile guides](https://github.com/WiserUFBA/iot-infrastructure/tree/main/devices) of the WISER NodeMCU boards use `dio`.
 
+Then turn off the board's own WiFi network (`MicroPython-xxxxxx`, with the factory password published in the MicroPython documentation). TATU does not use it, and the setting stays on the board across power cycles:
+
+```bash
+mpremote connect /dev/ttyUSB0 exec "import network; network.WLAN(network.AP_IF).active(False); print(network.WLAN(network.AP_IF).active())"
+```
+
+Expected: `False`. `erase_flash` turns the network back on, so run this again whenever you flash the firmware.
+
 ### 2. Configure the device
 
 Fill in a copy of `src/esp8266/config.json`, outside the repository, with your network and broker settings, so the password is never committed (see [Configuration](../../README.md#configuration)).
